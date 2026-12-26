@@ -73,12 +73,17 @@ code, body = req("/")
 html = body.decode()
 check("首页 200 且手机竖屏 viewport", code == 200 and "width=device-width" in html)
 check("首页明示隐私数据流向", "第三方大模型" in html and "不落盘" in html)
-check("首页明示暂不支持 OCR + 粘贴兜底",
-      "暂不支持拍照/扫描件 OCR" in html and "粘贴" in html)
+check("首页文件拖拽第一入口 + 图片支持 + 粘贴次要入口",
+      "把合同文件拖到这里" in html and ".png,.jpg" in html
+      and "粘贴合同文字" in html)
+check("苹果式界面关键元素（大标题/步骤/信任徽章）",
+      "陪你改到满意为止" in html and "上传" in html and "整改" in html
+      and "法条与真实案例带来源" in html)
 code, sess = jreq("/api/session", {})
 token = sess["token"]
-check("会话 token 随机且声明 OCR 不支持",
-      len(token) >= 32 and sess["ocr_supported"] is False)
+import readers as _readers
+check("会话 token 随机且 OCR 状态如实声明",
+      len(token) >= 32 and sess["ocr_supported"] is _readers.ocr_available())
 code, _ = jreq("/api/state", token="fake-token")
 check("伪造 token 被拒（会话隔离）", code == 401)
 code, sess2 = jreq("/api/session", {})
@@ -99,6 +104,33 @@ mp_bad = mp.replace("合同.txt".encode(), "合同.exe".encode())
 code, body = req("/api/upload", token=token, raw=mp_bad,
                  ctype="multipart/form-data; boundary=%s" % boundary)
 check("exe 上传被拒", code == 400)
+# 图片上传：本地无 OCR 引擎时优雅降级明示；mock 引擎时走通识别
+_png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+mp_img = ("--%s\r\nContent-Disposition: form-data; name=\"file\"; "
+          "filename=\"合同照片.png\"\r\nContent-Type: image/png\r\n\r\n"
+          % boundary).encode() + _png + \
+         ("\r\n--%s--\r\n" % boundary).encode()
+if not _readers.ocr_available():
+    code, body = req("/api/upload", token=token, raw=mp_img,
+                     ctype="multipart/form-data; boundary=%s" % boundary)
+    check("无 OCR 引擎时图片上传明示降级", code == 400
+          and "OCR" in body.decode())
+_orig_ocr, _orig_avail = _readers.ocr_image_bytes, _readers.ocr_available
+_readers.ocr_available = lambda: True
+_readers.ocr_image_bytes = lambda data: "劳动合同 试用期六个月 工资八千 社会保险 条款识别文本足够长"
+try:
+    code, body = req("/api/upload", token=token, raw=mp_img,
+                     ctype="multipart/form-data; boundary=%s" % boundary)
+    up_img = json.loads(body.decode())
+    check("图片上传 OCR 识别进审查流程",
+          code == 200 and up_img["ocr_used"] and "试用期" in up_img["text"]
+          and up_img["kind"] == "png" and up_img["size"] > 0)
+    mp_fake = mp_img.replace(b"\x89PNG", b"NOTP")
+    code, _ = req("/api/upload", token=token, raw=mp_fake,
+                  ctype="multipart/form-data; boundary=%s" % boundary)
+    check("伪造图片（魔数不符）被拒", code == 400)
+finally:
+    _readers.ocr_image_bytes, _readers.ocr_available = _orig_ocr, _orig_avail
 code, det = jreq("/api/detect", {"text": SAMPLE}, token)
 check("自动识别劳动合同+建议乙方立场",
       det["contract_type"] == "劳动合同" and det["stance"] == "乙方", det)

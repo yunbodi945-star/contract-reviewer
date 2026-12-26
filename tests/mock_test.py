@@ -986,6 +986,48 @@ for _fn, _n in [("sample_15_产线派遣合同_虚构.txt", 8),
           len(splitter.split_contract(load_sample(_fn))["clauses"]) == _n)
 
 
+print("== OCR：图片/PDF扫描页/docx内嵌图 ==")
+import tempfile as _tf, zipfile as _zf, zlib as _zl
+check("OCR 质量警告：乱码提示核对", bool(_rd._ocr_quality_warning("@@##$$%%^^&&**" * 5)))
+check("OCR 质量警告：正常中文不警告",
+      _rd._ocr_quality_warning("劳动合同试用期为两个月，工资每月八千元整，双方签字确认无误。") == "")
+# PDF 内嵌 JPEG 提取
+_jpeg = b"\xff\xd8\xff\xe0" + b"\x00" * 50 + b"\xff\xd9"
+_pdf = (b"%PDF-1.4\n1 0 obj<</Type/XObject/Subtype/Image/Width 10/Height 10"
+        b"/Filter/DCTDecode>>stream\n" + _jpeg + b"\nendstream endobj\n%%EOF")
+check("PDF 扫描页内嵌 JPEG 可提取", _rd._pdf_embedded_images(_pdf) == [_jpeg])
+# PDF FlateDecode 原始像素转 PNG
+_pix = _zl.compress(b"\xff\x00\x00" * 4)
+_pdf2 = (b"%PDF-1.4\n1 0 obj<</Subtype/Image/Width 2/Height 2"
+         b"/ColorSpace/DeviceRGB/Filter/FlateDecode>>stream\n" + _pix
+         + b"\nendstream endobj\n%%EOF")
+_imgs2 = _rd._pdf_embedded_images(_pdf2)
+check("PDF FlateDecode 像素转 PNG", len(_imgs2) == 1
+      and _imgs2[0].startswith(b"\x89PNG"))
+# docx 内嵌图 + mock OCR 合并
+_fd, _docx_path = _tf.mkstemp(suffix=".docx"); os.close(_fd)
+with _zf.ZipFile(_docx_path, "w") as _z:
+    _z.writestr("word/document.xml",
+        '<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        "<w:body><w:p><w:r><w:t>劳动合同正文条款内容足够长用于测试内嵌图片识别合并。</w:t></w:r></w:p></w:body></w:document>")
+    _z.writestr("word/media/image1.png", b"\x89PNG" + b"\x00" * 32)
+_orig_av, _orig_ocr = _rd.ocr_available, _rd.ocr_image_bytes
+_rd.ocr_available = lambda: True
+_rd.ocr_image_bytes = lambda d: "图片里的补充条款：押金五千元退还时限七日。"
+try:
+    _t, _m = _rd.read_contract_detailed(_docx_path)
+    check("docx 内嵌图 OCR 合并进正文", _m["ocr_used"] and "押金五千" in _t)
+finally:
+    _rd.ocr_available, _rd.ocr_image_bytes = _orig_av, _orig_ocr
+os.unlink(_docx_path)
+if not _rd.ocr_available():
+    try:
+        _rd.ocr_image_bytes(_jpeg); _raised = False
+    except _rd.ReadError as _e:
+        _raised = "OCR" in str(_e)
+    check("无引擎 OCR 明示降级不假装", _raised)
+
+
 print("")
 print("结果：%d 通过 / %d 失败" % (PASS, FAIL))
 sys.exit(1 if FAIL else 0)

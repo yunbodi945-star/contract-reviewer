@@ -196,3 +196,13 @@ python eval.py              # 埋雷召回评估，真实调用模型跑 19 份�
 - 会话状态只存内存：服务重启/重新部署后会话全部失效，用户需刷新页面重新审查（合同原文不落盘的隐私设计不变）。
 - HTTPS 由 Railway 域名提供，口令与合同文本在传输层加密；口令校验在服务端用常量时间比较。
 - `/healthz` 免口令返回 `200 ok`，仅供平台健康检查，不暴露任何数据。
+
+## 线上部署（2026-12-27）
+- GitHub: https://github.com/yunbodi945-star/contract-reviewer
+- Railway: https://web-production-ea5d75dd.up.railway.app （访问口令保护，日上限50次，试用额度未绑卡）
+- DeepSeek 专用 Key: contract-reviewer-railway（填在 Railway Variables，值不在仓库/聊天）
+
+## 网页改版（2026-12-27）
+- 苹果式界面：大留白、系统字体、圆角卡片、单一强调色、流程步骤指示、问题色标小圆点；口令页同步改版。
+- 文件上传为第一入口：大拖拽区（点击/拖放/粘贴文件），支持 Word/PDF/图片照片/txt，粘贴文字降为折叠次要入口；上传显示文件名/大小/识别结果。
+- OCR：图片、扫描件 PDF、docx 内嵌图片经 tesseract 中文 OCR（nixpacks.toml 构建时安装 tesseract-ocr + chi-sim）；本地无引擎时明示降级。识别质量低时页面提示核对。

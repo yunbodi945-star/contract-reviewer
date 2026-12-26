@@ -108,3 +108,196 @@ def read_contract_file(path):
     if ext == ".docx":
         return _read_docx(path)
     return _read_pdf(path)
+
+
+# ---------------- OCR（图片 / 扫描件 / 内嵌图） ----------------
+# 引擎：tesseract 命令行（Railway 构建时由 nixpacks.toml 安装
+# tesseract-ocr + tesseract-ocr-chi-sim）。本地没装时 ocr_available()=False，
+# 上层优雅降级明示，不假装能识别。零第三方 Python 依赖保持。
+import shutil
+import struct
+import subprocess
+
+IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
+SUPPORTED_ALL = SUPPORTED + IMAGE_EXTS
+MAX_OCR_IMAGES = 10
+
+
+def ocr_available():
+    return shutil.which("tesseract") is not None
+
+
+def _ocr_quality_warning(text):
+    """识别质量粗判：有效字符占比太低或太短时提醒人工核对。"""
+    t = (text or "").strip()
+    if len(t) < 30:
+        return "识别出的文字很少，请核对图片是否清晰、完整。"
+    good = sum(1 for c in t if c.isalnum() or "\u4e00" <= c <= "\u9fff"
+               or c in "，。；：、（）《》%./-年月日元")
+    if good / max(len(t), 1) < 0.6:
+        return "识别结果可能有较多乱码，请逐条核对后再审查。"
+    return ""
+
+
+def ocr_image_bytes(data):
+    """对一张图片字节做 OCR，返回文本。无引擎抛 ReadError 明示。"""
+    exe = shutil.which("tesseract")
+    if not exe:
+        raise ReadError(
+            "当前环境未安装 OCR 引擎，图片/扫描件暂时识别不了："
+            "请把合同存成 docx/txt，或粘贴文字。线上版部署后自带中文 OCR。")
+    try:
+        proc = subprocess.run(
+            [exe, "stdin", "stdout", "-l", "chi_sim+eng", "--psm", "6"],
+            input=data, capture_output=True, timeout=90)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise ReadError("图片识别失败：%s" % e)
+    text = proc.stdout.decode("utf-8", "replace").strip()
+    if proc.returncode != 0 and not text:
+        raise ReadError("图片识别失败，图片可能损坏或格式不受支持。")
+    return text
+
+
+def _png_encode(width, height, color_type, raw_rows):
+    """极简 PNG 编码（供 PDF FlateDecode 原始像素转 tesseract 可读格式）。"""
+    def chunk(tag, payload):
+        c = struct.pack(">I", len(payload)) + tag + payload
+        return c + struct.pack(">I", zlib.crc32(tag + payload) & 0xFFFFFFFF)
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, color_type, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr)
+            + chunk(b"IDAT", zlib.compress(raw_rows))
+            + chunk(b"IEND", b""))
+
+
+def _pdf_embedded_images(data):
+    """提取 PDF 内嵌图片：DCTDecode 直接是 JPEG；FlateDecode 原始像素转 PNG。
+    返回图片字节列表（上限 MAX_OCR_IMAGES）。"""
+    images = []
+    for m in re.finditer(rb"<<(.*?)>>\s*stream\r?\n(.*?)endstream", data, re.S):
+        if len(images) >= MAX_OCR_IMAGES:
+            break
+        header, raw = m.group(1), m.group(2).rstrip(b"\r\n")
+        if b"/Subtype" not in header or b"/Image" not in header:
+            continue
+        if b"DCTDecode" in header:
+            images.append(raw)
+            continue
+        if b"FlateDecode" not in header:
+            continue
+        wm = re.search(rb"/Width\s+(\d+)", header)
+        hm = re.search(rb"/Height\s+(\d+)", header)
+        if not wm or not hm:
+            continue
+        width, height = int(wm.group(1)), int(hm.group(1))
+        if width <= 0 or height <= 0 or width * height > 40_000_000:
+            continue
+        try:
+            pixels = zlib.decompress(raw)
+        except zlib.error:
+            continue
+        if b"DeviceRGB" in header:
+            bpp, color_type = 3, 2
+        elif b"DeviceGray" in header:
+            bpp, color_type = 1, 0
+        else:
+            continue
+        stride = width * bpp
+        if len(pixels) < stride * height:
+            continue
+        rows = b"".join(b"\x00" + pixels[i * stride:(i + 1) * stride]
+                        for i in range(height))
+        images.append(_png_encode(width, height, color_type, rows))
+    return images
+
+
+def _docx_embedded_images(path):
+    images = []
+    try:
+        with zipfile.ZipFile(path) as z:
+            for name in z.namelist():
+                if len(images) >= MAX_OCR_IMAGES:
+                    break
+                if name.startswith("word/media/") and \
+                        os.path.splitext(name)[1].lower() in IMAGE_EXTS + (".bmp", ".gif", ".tiff"):
+                    images.append(z.read(name))
+    except (zipfile.BadZipFile, OSError):
+        pass
+    return images
+
+
+def _ocr_images(images):
+    """批量 OCR，返回 (合并文本, 成功张数)。单张失败不拖垮整份。"""
+    texts, ok = [], 0
+    for img in images:
+        try:
+            t = ocr_image_bytes(img)
+        except ReadError:
+            continue
+        if t.strip():
+            texts.append(t.strip())
+            ok += 1
+    return "\n\n".join(texts), ok
+
+
+def read_contract_detailed(path):
+    """读取合同并返回 (文本, 元信息)。元信息含 ocr_used/ocr_images/
+    ocr_warning/source_kind，供网页端如实呈现识别情况。"""
+    ext = os.path.splitext(path)[1].lower()
+    meta = {"ocr_used": False, "ocr_images": 0, "ocr_warning": "",
+            "source_kind": ext.lstrip(".") or "unknown"}
+    if ext in IMAGE_EXTS:
+        with open(path, "rb") as f:
+            data = f.read()
+        text = ocr_image_bytes(data)
+        meta.update(ocr_used=True, ocr_images=1,
+                    ocr_warning=_ocr_quality_warning(text))
+        if len(text.strip()) < 20:
+            raise ReadError("图片里没识别出足够文字，请换一张更清晰、"
+                            "完整的合同照片。")
+        return text, meta
+    if ext == ".docx":
+        images = _docx_embedded_images(path)
+        try:
+            text = _read_docx(path)
+        except ReadError:
+            text = ""
+        if images:
+            if ocr_available():
+                ocr_text, ok = _ocr_images(images)
+                if ocr_text:
+                    meta.update(ocr_used=True, ocr_images=ok,
+                                ocr_warning=_ocr_quality_warning(ocr_text))
+                    text = (text + "\n\n【文档内图片识别文字】\n" + ocr_text).strip()
+            elif not text:
+                raise ReadError("docx 正文为空且含图片，当前环境无 OCR 引擎识别不了内嵌图片。")
+            else:
+                meta["ocr_warning"] = ("文档含 %d 张内嵌图片，当前环境无 OCR "
+                                       "引擎，未识别图片内容。" % len(images))
+        if len(text.strip()) < 20:
+            raise ReadError("docx 里没提取到足够文字，请确认文档有正文内容。")
+        return text, meta
+    if ext == ".pdf":
+        with open(path, "rb") as f:
+            data = f.read()
+        if not data.startswith(b"%PDF"):
+            raise ReadError("这不是有效的 PDF 文件。")
+        try:
+            return _read_pdf(path), meta
+        except ReadError:
+            images = _pdf_embedded_images(data)
+            if not images:
+                raise
+            if not ocr_available():
+                raise ReadError(
+                    "这是扫描件 PDF（共 %d 页图片），当前环境未安装 OCR 引擎："
+                    "线上版自带中文 OCR，或先把合同存成 docx/txt。" % len(images))
+            text, ok = _ocr_images(images)
+            if len(text.strip()) < 20:
+                raise ReadError("扫描件识别出的文字太少，请确认扫描清晰完整。")
+            meta.update(ocr_used=True, ocr_images=ok,
+                        ocr_warning=_ocr_quality_warning(text))
+            return text, meta
+    if ext in (".txt", ".md"):
+        return read_contract_file(path), meta
+    raise ReadError("不支持的文件格式 %s，目前支持 txt / md / docx / pdf / "
+                    "png / jpg / jpeg / webp。" % ext)

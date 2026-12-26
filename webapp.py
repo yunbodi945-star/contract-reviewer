@@ -9,7 +9,7 @@
 不落盘存合同（上传文件用临时文件解析后立即删除，导出 docx 临时生成后删除）；
 会话随机 token 隔离，2 小时过期自动清理，可主动删除。
 脱敏选项：发送前替换公司名/金额/身份证/手机号为占位符，结果本地还原。
-OCR：本机无 tesseract 等 OCR 引擎，暂不支持拍照/扫描件，页面明示并给粘贴兜底。
+OCR：图片/扫描件 PDF/docx 内嵌图经 tesseract 中文 OCR（Railway 构建时安装）；本地无引擎时优雅降级明示。
 安全：上传大小/类型校验、单会话审查与问答次数上限、Key 只走 llm_client
 （环境变量/.env/保险库 helper），不进前端与日志。
 部署（Railway 等云平台）：端口读环境变量 PORT（默认 8765，--port 优先），
@@ -43,9 +43,9 @@ import rectifier
 import reviewer
 import splitter
 
-MAX_UPLOAD = 5 * 1024 * 1024          # 上传文件上限 5MB
+MAX_UPLOAD = 10 * 1024 * 1024         # 上传文件上限 10MB（合同照片）
 MAX_TEXT = 200_000                    # 合同文本上限（字符）
-MAX_BODY = 6 * 1024 * 1024
+MAX_BODY = 11 * 1024 * 1024
 SESSION_TTL = 2 * 3600
 REVIEW_LIMIT = 5                      # 单会话审查次数上限
 ASK_LIMIT = 20                        # 单会话咨询问答上限
@@ -357,119 +357,7 @@ def state_payload(sess):
 
 # ---------------- 前端（单页，手机竖屏优先） ----------------
 
-INDEX_HTML = """<!DOCTYPE html>
-<html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>合同风险审查助手</title>
-<style>
-*{box-sizing:border-box}body{margin:0;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:#f5f6f8;color:#222}
-.wrap{max-width:720px;margin:0 auto;padding:12px}
-h1{font-size:20px;margin:8px 0}.card{background:#fff;border-radius:12px;padding:14px;margin:12px 0;box-shadow:0 1px 4px rgba(0,0,0,.08)}
-.notice{background:#fff8e6;border:1px solid #f0d48a;border-radius:8px;padding:10px;font-size:13px;line-height:1.6}
-.blocker{background:#fdecec;border:1px solid #f2a9a9;border-radius:8px;padding:10px;font-size:13px;line-height:1.6;margin:8px 0}
-.ok{background:#eaf7ec;border:1px solid #a9d8b0;border-radius:8px;padding:10px;font-size:13px;margin:8px 0}
-textarea{width:100%;min-height:140px;border:1px solid #ccc;border-radius:8px;padding:8px;font-size:14px}
-select,input[type=text]{padding:8px;border:1px solid #ccc;border-radius:8px;font-size:14px}
-button{background:#1a6fd4;color:#fff;border:0;border-radius:8px;padding:10px 16px;font-size:15px;cursor:pointer}
-button.ghost{background:#eef2f7;color:#1a6fd4}button:disabled{background:#aaa}
-.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0}
-pre{white-space:pre-wrap;word-break:break-word;background:#f7f8fa;border-radius:8px;padding:10px;font-size:13px;line-height:1.6}
-.lv-高{border-left:5px solid #e33}.lv-中{border-left:5px solid #f90}.lv-低{border-left:5px solid #ec0}.lv-无明显风险{border-left:5px solid #3a3}
-.small{font-size:12px;color:#666}.tag{display:inline-block;background:#eef2f7;border-radius:20px;padding:2px 10px;font-size:12px;margin:2px}
-label{font-size:14px}
-</style></head><body><div class="wrap">
-<h1>合同风险审查助手</h1>
-<div class="notice" id="privacy"></div>
-<div class="card"><h3>1. 发合同过来</h3>
-<input type="file" id="file" accept=".txt,.md,.docx,.pdf">
-<p class="small">支持 txt / docx / pdf（有文字层的）。<b>暂不支持拍照/扫描件 OCR</b>：本机没有 OCR 引擎，照片合同请先用手机自带识别转成文字，或直接粘贴文本到下面。</p>
-<textarea id="text" placeholder="或把合同全文粘贴到这里…"></textarea>
-<div class="row"><button class="ghost" onclick="detect()">自动识别类型与立场</button><span class="small" id="detectInfo"></span></div>
-<div class="row"><label>合同类型 <select id="ctype"></select></label>
-<label>审查立场 <select id="stance"><option>甲方</option><option>乙方</option><option>中立</option></select></label></div>
-<label><input type="checkbox" id="desen" checked> 脱敏后发送（公司名/金额/身份证/手机号替换为占位符，结果本地还原；金额被遮住后金额相关判断会变弱）</label>
-<div class="row"><button id="reviewBtn" onclick="doReview()">开始审查</button><span class="small" id="status"></span></div></div>
-<div id="result"></div>
-</div>
-<script>
-let token=null,state=null;
-const $=id=>document.getElementById(id);
-const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const accessCode=()=>sessionStorage.getItem('accessCode')||'';
-function authHeaders(h={}){const c=accessCode();if(c)h['X-Access-Code']=c;return h}
-async function api(path,opt={}){opt.headers=authHeaders(Object.assign({'Content-Type':'application/json'},opt.headers||{}));
- if(token)opt.headers['X-Session']=token;
- const r=await fetch(path,opt);const t=await r.text();let d;try{d=JSON.parse(t)}catch(e){d={error:t}}
- if(!r.ok){if(d.code==='access_code_required'){sessionStorage.removeItem('accessCode');location.reload()}
-  throw new Error(d.error||('请求失败 '+r.status))}return d}
-async function init(){const d=await api('/api/session',{method:'POST',body:'{}'});token=d.token;
- $('privacy').innerHTML='<b>隐私与数据流向：</b>'+esc(d.privacy)+(d.mock?'<br><b>当前为 mock 演示模式，不产生真实审查结论。</b>':'');
- $('ctype').innerHTML=d.types.map(t=>'<option>'+t+'</option>').join('')}
-$('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;
- if(f.size>5*1024*1024){alert('文件超过 5MB 上限');return}
- const fd=new FormData();fd.append('file',f);
- const r=await fetch('/api/upload',{method:'POST',headers:authHeaders({'X-Session':token}),body:fd});
- const d=await r.json();if(!r.ok){alert(d.error);return}
- $('text').value=d.text;window._src=d.filename;detect()};
-async function detect(){const t=$('text').value.trim();if(!t)return;
- const d=await api('/api/detect',{method:'POST',body:JSON.stringify({text:t})});
- $('ctype').value=d.contract_type;$('stance').value=d.stance;$('detectInfo').textContent=d.reason+'（可手动改）'}
-async function doReview(){$('reviewBtn').disabled=true;$('status').textContent='审查中，逐条过合同…';
- try{state=await api('/api/review',{method:'POST',body:JSON.stringify({text:$('text').value,
-  stance:$('stance').value,contract_type:$('ctype').value,desensitize:$('desen').checked,
-  source_name:window._src||'粘贴的合同'})});render();$('status').textContent='审查完成'}
- catch(e){alert(e.message);$('status').textContent=''}finally{$('reviewBtn').disabled=false}}
-function render(){if(!state||!state.ready)return;let h='';
- h+='<div class="card"><h3>2. 一页纸结论</h3><p class="small">'+esc(state.depth)+' · 立场 '+esc(state.stance)+' · 整改版 v'+state.version+'</p><pre>'+esc(state.one_page)+'</pre></div>';
- h+='<div class="card"><h3>3. 问题清单（先看必须改的）</h3>';
- for(const g of state.groups)h+='<div>'+esc(g.level_label)+' '+g.count+' 条：'+g.categories.map(c=>'<span class="tag">'+esc(c.plain)+' '+c.indexes.length+'</span>').join('')+'</div>';
- h+='</div>';
- if(state.unsupported_numbers.length)h+='<div class="blocker">⚠️ 无依据数字拦截：'+state.unsupported_numbers.map(u=>esc(u.label)+'「'+esc(u.claim)+'」').join('；')+'（原文与风险库找不到依据，勿直接采信）</div>';
- h+='<div class="card"><h3>4. 逐条对照整改（接受 / 拒绝 / 提意见）</h3>';
- for(const c of state.cards){h+='<div class="card lv-'+esc(c.level)+'"><b>'+esc(c.level_label)+' '+esc(c.label)+' '+esc(c.title)+'</b> <span class="tag">'+esc(c.plain_category)+'</span> <span class="small">状态：'+esc(c.status)+'</span>';
-  h+='<p><b>问题：</b>'+esc(c.problem)+'</p>';if(c.suggestion)h+='<p><b>建议：</b>'+esc(c.suggestion)+'</p>';
-  if(c.basis_text)h+='<p class="small">法条依据：'+esc(c.basis_text)+'</p>';
-  h+='<p class="small">相似案例：'+esc(c.case_text)+'</p>';
-  h+='<details><summary>原文</summary><pre>'+esc(c.original||'（新增条款，无原文）')+'</pre></details>';
-  h+='<details open><summary>整改后</summary><pre>'+esc(c.current)+'</pre></details>';
-  h+='<div class="row"><label><input type="radio" name="d'+c.index+'" value="accept" checked>接受整改</label>'
-    +'<label><input type="radio" name="d'+c.index+'" value="reject">保留原文</label>'
-    +'<label><input type="radio" name="d'+c.index+'" value="comment">提意见</label>'
-    +'<input type="text" id="cm'+c.index+'" placeholder="意见，如：这条太严，缓一点" style="flex:1"></div>';
-  h+='<div class="row"><input type="text" id="q'+c.index+'" placeholder="问这条：不改会怎样？" style="flex:1">'
-    +'<button class="ghost" onclick="ask('+c.index+')">咨询</button></div><div class="small" id="a'+c.index+'"></div></div>'}
- h+='</div>';
- h+='<div class="card"><h3>5. 待填清单与导出</h3>';
- if(state.placeholders.length){h+='<div class="blocker">还有 '+state.placeholders.length+' 处占位符未填，清洁版（签署版）禁止导出：</div>';
-  state.placeholders.forEach((p,i)=>{h+='<div class="row"><span>'+esc(p.label)+' '+esc(p.placeholder)+'</span><input type="text" class="fill" data-ph="'+esc(p.placeholder)+'" placeholder="填具体内容，空话会被拦截" style="flex:1"></div>'})}
- if(state.blockers.length){h+='<div class="blocker"><b>清洁版拦截项：</b><br>'+state.blockers.map(b=>'['+esc(b.type)+'] '+esc(b.detail)).join('<br>')+'</div>';
-  if(state.blockers.some(b=>b.severity==='swap'))h+='<label><input type="checkbox" id="ackSwap" '+(state.acknowledge_swap?'checked':'')+'> 我确认数值对调为有意调整（留痕）</label><br>';
-  if(state.blockers.some(b=>b.severity==='unresolved'))h+='<label><input type="checkbox" id="ackUnres" '+(state.acknowledge_unresolved?'checked':'')+'> 我确认保留未解决项（留痕）</label>'}
- if(state.clean_exportable)h+='<div class="ok">✅ 占位符与拦截项已清零，可导出清洁版签署。整改版为建议稿，高风险条款签署前请人工复核。</div>';
- h+='<div class="row"><button onclick="iterate()">按上面决定迭代新版本</button></div>';
- h+='<div class="row"><button class="ghost" onclick="download(\\'clean\\')">下载清洁版 docx</button>'
-   +'<button class="ghost" onclick="download(\\'tracked\\')">下载修订痕迹版 docx</button></div>';
- h+='<p class="small">版本历史：'+state.history.map(x=>'v'+x.version+' '+esc(x.note)).join('；')+'</p>';
- h+='<p class="small">'+esc(state.disclaimer)+'</p></div>';
- $('result').innerHTML=h;window.scrollTo(0,document.body.scrollHeight)}
-async function iterate(){const decisions={},fills={};
- for(const c of state.cards){const a=document.querySelector('input[name=d'+c.index+']:checked').value;
-  decisions[c.index]={action:a,comment:$('cm'+c.index).value}}
- document.querySelectorAll('.fill').forEach(el=>{if(el.value.trim())fills[el.dataset.ph]=el.value.trim()});
- try{state=await api('/api/iterate',{method:'POST',body:JSON.stringify({decisions,fills,
-  acknowledge_swap:!!($('ackSwap')&&$('ackSwap').checked),
-  acknowledge_unresolved:!!($('ackUnres')&&$('ackUnres').checked)})});render()}
- catch(e){alert(e.message)}}
-async function ask(idx){const q=$('q'+idx).value.trim();if(!q)return;$('a'+idx).textContent='思考中…';
- try{const d=await api('/api/ask',{method:'POST',body:JSON.stringify({index:idx,question:q})});
-  $('a'+idx).textContent=d.answer}catch(e){$('a'+idx).textContent=e.message}}
-async function download(kind){const r=await fetch('/api/export?kind='+kind,{headers:authHeaders({'X-Session':token})});
- if(!r.ok){const d=await r.json();alert(d.error);return}
- const blob=await r.blob();const a=document.createElement('a');
- a.href=URL.createObjectURL(blob);a.download='整改版_'+kind+'.docx';a.click()}
-init();
-</script></body></html>
-"""
+INDEX_HTML = '<!DOCTYPE html>\n<html lang="zh-CN"><head><meta charset="utf-8">\n<meta name="viewport" content="width=device-width,initial-scale=1">\n<title>合同风险审查助手</title>\n<style>\n*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}\n:root{--ink:#1d1d1f;--sub:#6e6e73;--line:#e8e8ed;--accent:#0071e3;--bg:#f5f5f7;--card:#fff;--red:#d70015;--orange:#b25000;--gray:#86868b;--green:#248a3d}\nbody{margin:0;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--ink);line-height:1.55;-webkit-font-smoothing:antialiased}\n.wrap{max-width:760px;margin:0 auto;padding:28px 18px 64px}\n.hero{text-align:center;padding:28px 0 8px}\n.hero h1{font-size:40px;font-weight:700;letter-spacing:-.02em;margin:0 0 10px}\n.hero p{font-size:17px;color:var(--sub);margin:0 auto;max-width:540px}\n.trust{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin:20px 0 4px}\n.trust span{font-size:12.5px;color:var(--sub);background:#fff;border:1px solid var(--line);border-radius:999px;padding:5px 12px}\n.steps{display:flex;justify-content:center;gap:0;margin:26px 0 6px;font-size:13px;color:var(--sub)}\n.steps b{display:flex;align-items:center;gap:7px;font-weight:500}\n.steps i{width:24px;height:24px;border-radius:50%;background:#e8e8ed;color:var(--sub);display:inline-flex;align-items:center;justify-content:center;font-style:normal;font-size:12.5px}\n.steps b.on{color:var(--ink)}.steps b.on i{background:var(--accent);color:#fff}\n.steps em{width:34px;height:1px;background:var(--line);margin:12px 10px 0}\n.card{background:var(--card);border-radius:20px;padding:26px;margin:18px 0;box-shadow:0 4px 24px rgba(0,0,0,.05)}\n.card h3{font-size:19px;font-weight:600;margin:0 0 14px;letter-spacing:-.01em}\n.drop{border:1.5px dashed #c7c7cc;border-radius:16px;padding:44px 20px;text-align:center;cursor:pointer;transition:.2s;background:#fbfbfd}\n.drop:hover,.drop.over{border-color:var(--accent);background:#f0f7ff}\n.drop .big{font-size:19px;font-weight:600;margin-bottom:6px}\n.drop .sub{font-size:13.5px;color:var(--sub)}\n.filechip{display:none;align-items:center;gap:10px;background:#f5f5f7;border-radius:12px;padding:12px 16px;margin-top:14px;font-size:14px}\n.filechip.show{display:flex}.filechip b{font-weight:600;word-break:break-all}\n.filechip .meta{color:var(--sub);font-size:12.5px}\ndetails.paste{margin-top:16px}details.paste summary{font-size:13.5px;color:var(--accent);cursor:pointer}\ntextarea{width:100%;min-height:130px;border:1px solid var(--line);border-radius:12px;padding:12px;font-size:14px;font-family:inherit;margin-top:10px;resize:vertical}\nselect,input[type=text]{padding:9px 12px;border:1px solid var(--line);border-radius:10px;font-size:14px;font-family:inherit;background:#fff}\nbutton{background:var(--accent);color:#fff;border:0;border-radius:999px;padding:11px 24px;font-size:15px;font-weight:500;cursor:pointer;font-family:inherit}\nbutton:hover{background:#0077ed}button:disabled{background:#c7c7cc}\nbutton.ghost{background:#f5f5f7;color:var(--accent)}\n.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:12px 0}\n.small{font-size:12.5px;color:var(--sub);line-height:1.65}\n.notice{font-size:12.5px;color:var(--sub);line-height:1.7;background:#fbfbfd;border:1px solid var(--line);border-radius:14px;padding:14px 16px;margin:18px 0}\n.blocker{background:#fff5f5;border:1px solid #f5c6c6;border-radius:14px;padding:14px 16px;font-size:13.5px;line-height:1.65;margin:12px 0}\n.ok{background:#f2faf4;border:1px solid #bfe3c8;border-radius:14px;padding:14px 16px;font-size:13.5px;margin:12px 0}\npre{white-space:pre-wrap;word-break:break-word;background:#f5f5f7;border-radius:12px;padding:14px;font-size:13.5px;line-height:1.7;font-family:inherit;margin:8px 0}\n.issue{border:1px solid var(--line);border-radius:16px;padding:18px;margin:14px 0;background:#fff}\n.dot{width:9px;height:9px;border-radius:50%;display:inline-block;margin-right:8px;vertical-align:1px}\n.dot-高{background:var(--red)}.dot-中{background:#f56300}.dot-低{background:#c7c7cc}.dot-无明显风险{background:var(--green)}\n.tag{display:inline-block;background:#f5f5f7;color:var(--sub);border-radius:999px;padding:3px 11px;font-size:12px;margin:2px}\n.src{font-size:12.5px;color:var(--sub);background:#fbfbfd;border-left:3px solid var(--line);padding:8px 12px;margin:10px 0;border-radius:0 10px 10px 0;line-height:1.7}\ndetails{margin:8px 0}summary{font-size:13.5px;color:var(--accent);cursor:pointer}\nlabel{font-size:14px}\n@media(max-width:560px){.hero h1{font-size:30px}.card{padding:20px 16px}.drop{padding:34px 14px}.steps em{width:16px;margin:12px 5px 0}}\n</style></head><body><div class="wrap">\n<div class="hero"><h1>合同风险审查助手</h1>\n<p>把合同发过来，指出问题、给出改好的整份合同，陪你改到满意为止。</p>\n<div class="trust"><span>六类合同专属风险库</span><span>法条与真实案例带来源</span><span>脱敏发送 · 服务器不落盘</span></div></div>\n<div class="steps"><b class="on" id="st1"><i>1</i>上传</b><em></em><b id="st2"><i>2</i>审查</b><em></em><b id="st3"><i>3</i>整改</b><em></em><b id="st4"><i>4</i>下载</b></div>\n<div class="card">\n<div class="drop" id="drop"><div class="big">把合同文件拖到这里</div>\n<div class="sub">或点击选择文件 · 支持 Word / PDF / 图片照片 / txt<br>扫描件与合同照片会自动识别文字</div></div>\n<input type="file" id="file" accept=".txt,.md,.docx,.pdf,.png,.jpg,.jpeg,.webp" hidden>\n<div class="filechip" id="chip"><div><b id="chipName"></b><div class="meta" id="chipMeta"></div></div></div>\n<details class="paste"><summary>没有文件？粘贴合同文字</summary>\n<textarea id="text" placeholder="把合同全文粘贴到这里…"></textarea></details>\n<div class="row"><button class="ghost" onclick="detect()">自动识别类型与立场</button><span class="small" id="detectInfo"></span></div>\n<div class="row"><label>合同类型 <select id="ctype"></select></label>\n<label>审查立场 <select id="stance"><option>甲方</option><option>乙方</option><option>中立</option></select></label></div>\n<label class="small"><input type="checkbox" id="desen" checked> 脱敏后发送（公司名/金额/身份证/手机号替换为占位符，结果本地还原；金额被遮住后金额相关判断会变弱）</label>\n<div class="row"><button id="reviewBtn" onclick="doReview()">开始审查</button><span class="small" id="status"></span></div>\n</div>\n<div class="notice" id="privacy"></div>\n<div id="result"></div>\n</div>\n<script>\nlet token=null,state=null;\nconst $=id=>document.getElementById(id);\nconst esc=s=>String(s??\'\').replace(/[&<>"\']/g,c=>({\'&\':\'&amp;\',\'<\':\'&lt;\',\'>\':\'&gt;\',\'"\':\'&quot;\',"\'":\'&#39;\'}[c]));\nconst accessCode=()=>sessionStorage.getItem(\'accessCode\')||\'\';\nfunction authHeaders(h={}){const c=accessCode();if(c)h[\'X-Access-Code\']=c;return h}\nasync function api(path,opt={}){opt.headers=authHeaders(Object.assign({\'Content-Type\':\'application/json\'},opt.headers||{}));\n if(token)opt.headers[\'X-Session\']=token;\n const r=await fetch(path,opt);const t=await r.text();let d;try{d=JSON.parse(t)}catch(e){d={error:t}}\n if(!r.ok){if(d.code===\'access_code_required\'){sessionStorage.removeItem(\'accessCode\');location.reload()}\n  throw new Error(d.error||(\'请求失败 \'+r.status))}return d}\nasync function init(){const d=await api(\'/api/session\',{method:\'POST\',body:\'{}\'});token=d.token;\n $(\'privacy\').innerHTML=\'<b>隐私与数据流向</b>\u3000\'+esc(d.privacy)+(d.mock?\'<br><b>当前为 mock 演示模式，不产生真实审查结论。</b>\':\'\');\n $(\'ctype\').innerHTML=d.types.map(t=>\'<option>\'+t+\'</option>\').join(\'\')}\nasync function uploadFile(f){if(!f)return;\n if(f.size>10*1024*1024){alert(\'文件超过 10MB 上限\');return}\n $(\'chip\').classList.add(\'show\');$(\'chipName\').textContent=f.name;\n $(\'chipMeta\').textContent=(f.size/1024).toFixed(0)+\' KB · 识别中…\';\n const fd=new FormData();fd.append(\'file\',f);\n const r=await fetch(\'/api/upload\',{method:\'POST\',headers:authHeaders({\'X-Session\':token}),body:fd});\n const d=await r.json();\n if(!r.ok){$(\'chipMeta\').textContent=\'识别失败\';alert(d.error);return}\n $(\'text\').value=d.text;window._src=d.filename;\n let meta=(d.size/1024).toFixed(0)+\' KB · \'+esc(d.kind);\n if(d.ocr_used)meta+=\' · 已 OCR 识别 \'+d.ocr_images+\' 张图片\';\n $(\'chipMeta\').innerHTML=meta+(d.ocr_warning?\'<br>⚠️ \'+esc(d.ocr_warning):\'\');\n detect()}\n$(\'drop\').onclick=()=>$(\'file\').click();\n$(\'file\').onchange=e=>uploadFile(e.target.files[0]);\n[\'dragover\',\'dragenter\'].forEach(ev=>$(\'drop\').addEventListener(ev,e=>{e.preventDefault();$(\'drop\').classList.add(\'over\')}));\n[\'dragleave\',\'drop\'].forEach(ev=>$(\'drop\').addEventListener(ev,e=>{e.preventDefault();$(\'drop\').classList.remove(\'over\')}));\n$(\'drop\').addEventListener(\'drop\',e=>uploadFile(e.dataTransfer.files[0]));\ndocument.addEventListener(\'paste\',e=>{const f=e.clipboardData&&e.clipboardData.files&&e.clipboardData.files[0];\n if(f)uploadFile(f)});\nasync function detect(){const t=$(\'text\').value.trim();if(!t)return;\n const d=await api(\'/api/detect\',{method:\'POST\',body:JSON.stringify({text:t})});\n $(\'ctype\').value=d.contract_type;$(\'stance\').value=d.stance;$(\'detectInfo\').textContent=d.reason+\'（可手动改）\'}\nasync function doReview(){$(\'reviewBtn\').disabled=true;$(\'status\').textContent=\'审查中，逐条过合同…\';\n $(\'st2\').classList.add(\'on\');\n try{state=await api(\'/api/review\',{method:\'POST\',body:JSON.stringify({text:$(\'text\').value,\n  stance:$(\'stance\').value,contract_type:$(\'ctype\').value,desensitize:$(\'desen\').checked,\n  source_name:window._src||\'粘贴的合同\'})});render();$(\'status\').textContent=\'审查完成\';\n  $(\'st3\').classList.add(\'on\')}\n catch(e){alert(e.message);$(\'status\').textContent=\'\'}finally{$(\'reviewBtn\').disabled=false}}\nfunction render(){if(!state||!state.ready)return;let h=\'\';\n h+=\'<div class="card"><h3>一页纸结论</h3><p class="small">\'+esc(state.depth)+\' · 立场 \'+esc(state.stance)+\' · 整改版 v\'+state.version+\'</p><pre>\'+esc(state.one_page)+\'</pre></div>\';\n h+=\'<div class="card"><h3>问题清单</h3>\';\n for(const g of state.groups)h+=\'<div style="margin:6px 0"><span class="dot dot-\'+esc(g.level)+\'"></span>\'+esc(g.level_label)+\' \'+g.count+\' 条\u3000\'+g.categories.map(c=>\'<span class="tag">\'+esc(c.plain)+\' \'+c.indexes.length+\'</span>\').join(\'\')+\'</div>\';\n h+=\'</div>\';\n if(state.unsupported_numbers.length)h+=\'<div class="blocker">⚠️ 无依据数字拦截：\'+state.unsupported_numbers.map(u=>esc(u.label)+\'「\'+esc(u.claim)+\'」\').join(\'；\')+\'（原文与风险库找不到依据，勿直接采信）</div>\';\n h+=\'<div class="card"><h3>逐条对照整改</h3><p class="small">每条选接受 / 保留原文 / 提意见，迭代到你满意为止。</p>\';\n for(const c of state.cards){h+=\'<div class="issue"><b><span class="dot dot-\'+esc(c.level)+\'"></span>\'+esc(c.level_label)+\' · \'+esc(c.label)+\' \'+esc(c.title)+\'</b> <span class="tag">\'+esc(c.plain_category)+\'</span> <span class="small">\'+esc(c.status)+\'</span>\';\n  h+=\'<p><b>问题</b>\u3000\'+esc(c.problem)+\'</p>\';if(c.suggestion)h+=\'<p><b>建议</b>\u3000\'+esc(c.suggestion)+\'</p>\';\n  if(c.basis_text)h+=\'<div class="src"><b>法条依据</b>\u3000\'+esc(c.basis_text)+\'</div>\';\n  h+=\'<div class="src"><b>相似案例</b>\u3000\'+esc(c.case_text)+\'</div>\';\n  h+=\'<details><summary>原文</summary><pre>\'+esc(c.original||\'（新增条款，无原文）\')+\'</pre></details>\';\n  h+=\'<details open><summary>整改后</summary><pre>\'+esc(c.current)+\'</pre></details>\';\n  h+=\'<div class="row"><label><input type="radio" name="d\'+c.index+\'" value="accept" checked>接受整改</label>\'\n    +\'<label><input type="radio" name="d\'+c.index+\'" value="reject">保留原文</label>\'\n    +\'<label><input type="radio" name="d\'+c.index+\'" value="comment">提意见</label>\'\n    +\'<input type="text" id="cm\'+c.index+\'" placeholder="意见，如：这条太严，缓一点" style="flex:1"></div>\';\n  h+=\'<div class="row"><input type="text" id="q\'+c.index+\'" placeholder="问这条：不改会怎样？" style="flex:1">\'\n    +\'<button class="ghost" onclick="ask(\'+c.index+\')">咨询</button></div><div class="small" id="a\'+c.index+\'"></div></div>\'}\n h+=\'</div>\';\n h+=\'<div class="card"><h3>待填清单与导出</h3>\';\n if(state.placeholders.length){h+=\'<div class="blocker">还有 \'+state.placeholders.length+\' 处占位符未填，清洁版（签署版）禁止导出：</div>\';\n  state.placeholders.forEach((p,i)=>{h+=\'<div class="row"><span>\'+esc(p.label)+\' \'+esc(p.placeholder)+\'</span><input type="text" class="fill" data-ph="\'+esc(p.placeholder)+\'" placeholder="填具体内容，空话会被拦截" style="flex:1"></div>\'})}\n if(state.blockers.length){h+=\'<div class="blocker"><b>清洁版拦截项</b><br>\'+state.blockers.map(b=>\'[\'+esc(b.type)+\'] \'+esc(b.detail)).join(\'<br>\')+\'</div>\';\n  if(state.blockers.some(b=>b.severity===\'swap\'))h+=\'<label><input type="checkbox" id="ackSwap" \'+(state.acknowledge_swap?\'checked\':\'\')+\'> 我确认数值对调为有意调整（留痕）</label><br>\';\n  if(state.blockers.some(b=>b.severity===\'unresolved\'))h+=\'<label><input type="checkbox" id="ackUnres" \'+(state.acknowledge_unresolved?\'checked\':\'\')+\'> 我确认保留未解决项（留痕）</label>\'}\n if(state.clean_exportable){h+=\'<div class="ok">占位符与拦截项已清零，可导出清洁版签署。整改版为建议稿，高风险条款签署前请人工复核。</div>\';$(\'st4\').classList.add(\'on\')}\n h+=\'<div class="row"><button onclick="iterate()">按上面决定迭代新版本</button></div>\';\n h+=\'<div class="row"><button class="ghost" onclick="download(\\\'clean\\\')">下载清洁版 docx</button>\'\n   +\'<button class="ghost" onclick="download(\\\'tracked\\\')">下载修订痕迹版 docx</button></div>\';\n h+=\'<p class="small">版本历史：\'+state.history.map(x=>\'v\'+x.version+\' \'+esc(x.note)).join(\'；\')+\'</p>\';\n h+=\'<p class="small">\'+esc(state.disclaimer)+\'</p></div>\';\n $(\'result\').innerHTML=h;window.scrollTo({top:$(\'result\').offsetTop-20,behavior:\'smooth\'})}\nasync function iterate(){const decisions={},fills={};\n for(const c of state.cards){const a=document.querySelector(\'input[name=d\'+c.index+\']:checked\').value;\n  decisions[c.index]={action:a,comment:$(\'cm\'+c.index).value}}\n document.querySelectorAll(\'.fill\').forEach(el=>{if(el.value.trim())fills[el.dataset.ph]=el.value.trim()});\n try{state=await api(\'/api/iterate\',{method:\'POST\',body:JSON.stringify({decisions,fills,\n  acknowledge_swap:!!($(\'ackSwap\')&&$(\'ackSwap\').checked),\n  acknowledge_unresolved:!!($(\'ackUnres\')&&$(\'ackUnres\').checked)})});render()}\n catch(e){alert(e.message)}}\nasync function ask(idx){const q=$(\'q\'+idx).value.trim();if(!q)return;$(\'a\'+idx).textContent=\'思考中…\';\n try{const d=await api(\'/api/ask\',{method:\'POST\',body:JSON.stringify({index:idx,question:q})});\n  $(\'a\'+idx).textContent=d.answer}catch(e){$(\'a\'+idx).textContent=e.message}}\nasync function download(kind){const r=await fetch(\'/api/export?kind=\'+kind,{headers:authHeaders({\'X-Session\':token})});\n if(!r.ok){const d=await r.json();alert(d.error);return}\n const blob=await r.blob();const a=document.createElement(\'a\');\n a.href=URL.createObjectURL(blob);a.download=\'整改版_\'+kind+\'.docx\';a.click()}\ninit();\n</script></body></html>\n'
 
 PRIVACY_TEXT = (
     "审查时合同条款文本会发送至第三方大模型 API（DeepSeek）处理；"
@@ -484,39 +372,7 @@ INDEX_HTML = INDEX_HTML.replace(
 
 # 口令页：设置 ACCESS_CODE 后，未带正确口令访问 / 返回 401 + 本页；
 # 输入口令存 sessionStorage，带 X-Access-Code 头重新拉取主页面。
-GATE_HTML = """<!DOCTYPE html>
-<html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>合同风险审查助手 · 访问口令</title>
-<style>
-*{box-sizing:border-box}body{margin:0;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:#f5f6f8;color:#222}
-.wrap{max-width:420px;margin:0 auto;padding:48px 16px}
-.card{background:#fff;border-radius:12px;padding:20px;box-shadow:0 1px 4px rgba(0,0,0,.08)}
-h1{font-size:20px;margin:0 0 8px}.small{font-size:13px;color:#666;line-height:1.6}
-input{width:100%;padding:10px;border:1px solid #ccc;border-radius:8px;font-size:15px;margin:10px 0}
-button{width:100%;background:#1a6fd4;color:#fff;border:0;border-radius:8px;padding:11px;font-size:15px;cursor:pointer}
-#msg{color:#c0392b;font-size:13px;min-height:18px;margin:8px 0 0}
-</style></head><body><div class="wrap"><div class="card">
-<h1>合同风险审查助手</h1>
-<p class="small">本站已开启访问口令，请输入口令后使用。口令只存在本浏览器标签页的 sessionStorage 中，关闭标签页即失效。</p>
-<input type="password" id="code" placeholder="访问口令" autocomplete="current-password">
-<button id="go">进入</button><p id="msg"></p>
-</div></div>
-<script>
-const $=id=>document.getElementById(id);
-async function enter(code){
- const r=await fetch('/',{headers:{'X-Access-Code':code}});
- if(r.ok){sessionStorage.setItem('accessCode',code);
-  const html=await r.text();document.open();document.write(html);document.close();return}
- sessionStorage.removeItem('accessCode');
- $('msg').textContent='口令不正确，请重新输入。'}
-$('go').onclick=()=>{const c=$('code').value.trim();
- if(!c){$('msg').textContent='请先输入口令。';return}enter(c)};
-$('code').addEventListener('keydown',e=>{if(e.key==='Enter')$('go').click()});
-const saved=sessionStorage.getItem('accessCode');
-if(saved)enter(saved);
-</script></body></html>
-"""
+GATE_HTML = '<!DOCTYPE html>\n<html lang="zh-CN"><head><meta charset="utf-8">\n<meta name="viewport" content="width=device-width,initial-scale=1">\n<title>合同风险审查助手 · 访问口令</title>\n<style>\n*{box-sizing:border-box}body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;background:#f5f5f7;color:#1d1d1f;-webkit-font-smoothing:antialiased}\n.wrap{max-width:420px;margin:0 auto;padding:12vh 18px}\n.card{background:#fff;border-radius:24px;padding:36px 30px;box-shadow:0 8px 32px rgba(0,0,0,.07);text-align:center}\nh1{font-size:26px;font-weight:700;letter-spacing:-.02em;margin:0 0 8px}\np{font-size:14px;color:#6e6e73;line-height:1.65;margin:0 0 20px}\ninput{width:100%;padding:13px 16px;border:1px solid #e8e8ed;border-radius:12px;font-size:16px;text-align:center;font-family:inherit}\ninput:focus{outline:2px solid #0071e3;border-color:transparent}\nbutton{width:100%;background:#0071e3;color:#fff;border:0;border-radius:999px;padding:13px;font-size:16px;font-weight:500;cursor:pointer;margin-top:14px;font-family:inherit}\n#msg{color:#d70015;font-size:13px;min-height:18px;margin:12px 0 0}\n</style></head><body><div class="wrap"><div class="card">\n<h1>合同风险审查助手</h1>\n<p>指出问题，给出改好的整份合同。<br>请输入访问口令后使用。</p>\n<input type="password" id="code" placeholder="访问口令" autocomplete="current-password">\n<button id="go">进入</button><p id="msg"></p>\n</div></div>\n<script>\nconst $=id=>document.getElementById(id);\nasync function enter(code){\n const r=await fetch(\'/\',{headers:{\'X-Access-Code\':code}});\n if(r.ok){sessionStorage.setItem(\'accessCode\',code);\n  const html=await r.text();document.open();document.write(html);document.close();return}\n sessionStorage.removeItem(\'accessCode\');\n $(\'msg\').textContent=\'口令不正确，请重新输入。\'}\n$(\'go\').onclick=()=>{const c=$(\'code\').value.trim();\n if(!c){$(\'msg\').textContent=\'请先输入口令。\';return}enter(c)};\n$(\'code\').addEventListener(\'keydown\',e=>{if(e.key===\'Enter\')$(\'go\').click()});\nconst saved=sessionStorage.getItem(\'accessCode\');\nif(saved)enter(saved);\n</script></body></html>\n'
 
 
 # ---------------- HTTP 层 ----------------
@@ -539,20 +395,30 @@ def _parse_multipart(body, content_type):
     raise ValueError("没收到文件")
 
 
+_IMAGE_MAGIC = {".png": (b"\x89PNG",), ".jpg": (b"\xff\xd8\xff",),
+                ".jpeg": (b"\xff\xd8\xff",), ".webp": (b"RIFF",)}
+
+
 def _extract_upload(filename, data):
+    """解析上传文件，返回 (文本, 元信息)。图片/扫描件走 OCR（见 readers）。"""
     ext = os.path.splitext(filename or "")[1].lower()
-    if ext not in readers.SUPPORTED:
-        raise ValueError("不支持的文件格式 %s，目前支持 txt / md / docx / pdf；"
-                         "拍照/扫描件暂不支持 OCR，请粘贴文本。" % (ext or "未知"))
+    if ext not in readers.SUPPORTED_ALL:
+        raise ValueError("不支持的文件格式 %s，目前支持 Word / PDF / 图片照片"
+                         "（png/jpg/webp）/ txt。" % (ext or "未知"))
     if ext == ".pdf" and not data.startswith(b"%PDF"):
         raise ValueError("这不是有效的 PDF 文件")
     if ext == ".docx" and not data.startswith(b"PK"):
         raise ValueError("这不是有效的 docx 文件")
+    if ext in _IMAGE_MAGIC and not any(data.startswith(m)
+                                       for m in _IMAGE_MAGIC[ext]):
+        raise ValueError("这不是有效的图片文件")
+    if ext == ".webp" and data[8:12] != b"WEBP":
+        raise ValueError("这不是有效的 webp 图片")
     fd, path = tempfile.mkstemp(suffix=ext)
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
-        return readers.read_contract_file(path)  # 扫描件在此明确报错
+        return readers.read_contract_detailed(path)
     finally:
         os.unlink(path)  # 合同文件不落盘留存
 
@@ -677,20 +543,25 @@ def make_handler(store):
                     return self._send(200, {
                         "token": store.create(), "types": TYPES,
                         "privacy": PRIVACY_TEXT, "mock": store.mock,
-                        "ocr_supported": False})
+                        "ocr_supported": readers.ocr_available()})
                 sess = self._session()
                 if not sess:
                     return
                 if path == "/api/upload":
                     body = self._body()
                     if len(body) > MAX_UPLOAD + 65536:
-                        return self._err(413, "文件超过 5MB 上限")
+                        return self._err(413, "文件超过 10MB 上限")
                     filename, data = _parse_multipart(
                         body, self.headers.get("Content-Type", ""))
                     if len(data) > MAX_UPLOAD:
-                        return self._err(413, "文件超过 5MB 上限")
-                    text = _extract_upload(filename, data)
-                    return self._send(200, {"filename": filename, "text": text})
+                        return self._err(413, "文件超过 10MB 上限")
+                    text, meta = _extract_upload(filename, data)
+                    return self._send(200, {
+                        "filename": filename, "text": text,
+                        "size": len(data), "kind": meta["source_kind"],
+                        "ocr_used": meta["ocr_used"],
+                        "ocr_images": meta["ocr_images"],
+                        "ocr_warning": meta["ocr_warning"]})
                 data = self._json()
                 if path == "/api/detect":
                     return self._send(200, detect_type_stance(
