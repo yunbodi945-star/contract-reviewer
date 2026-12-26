@@ -80,14 +80,19 @@ check("苹果式界面关键元素（大标题/步骤/信任徽章）",
       "陪你改到满意为止" in html and "上传" in html and "整改" in html
       and "劳动合同附法条与案例" in html)
 check("Apple 精确参数（画布/正文/次级/唯一强调色/字距）",
-      all(x in html for x in ["#F5F5F7", "#1D1D1F", "#5F5F66", "#0071E3",
+      all(x in html for x in ["#FBFBFD", "#F5F5F7", "#1D1D1F", "#515154", "#0071E3",
                               "letter-spacing:-.035em", "line-height:1.08"]))
+check("提亮去灰（亮画布/深次级字/玻璃高白度/禁用浅蓝/hero纯白分区）",
+      "--canvas:#FBFBFD" in html and "--glass:rgba(251,251,253,.82)" in html
+      and "button:disabled{background:#A9CFF5" in html
+      and "--hero-bg:#FFFFFF" in html and "--text-card:#333336" in html
+      and "--canvas:#FBFBFD" in webapp.GATE_HTML)
 check("同心圆角 R28=R20+padding8 + Bento 网格",
       "--r-outer:28px" in html and "--r-inner:20px" in html
       and "--pad:8px" in html and 'class="bento"' in html)
 check("液态玻璃 + 镜面内高光 + 光标追光",
       "backdrop-filter:blur(24px) saturate(180%)" in html
-      and "--highlight:rgba(255,255,255,.6)" in html
+      and "--highlight:rgba(255,255,255,.85)" in html
       and "inset 0 1px 0 var(--highlight)" in html
       and "--mx" in html and "pointermove" in html)
 check("弹簧动效 + 胶囊滑动 + reduced-motion 降级",
