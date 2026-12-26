@@ -15,6 +15,38 @@ import xml.etree.ElementTree as ET
 
 SUPPORTED = (".txt", ".md", ".docx", ".pdf")
 
+# 解压炸弹 / 资源上限（最终审查 M6）：任何单文件解析都有硬顶，
+# 超限明确报错，不把内存/CPU 交给恶意构造文件。
+MAX_TEXT_BYTES = 5 * 1024 * 1024        # txt/md 原始字节上限
+MAX_DOCX_ENTRIES = 2000                 # zip 条目数上限
+MAX_DOCX_UNCOMPRESSED = 50 * 1024 * 1024  # zip 解压后总大小上限
+MAX_DOCX_XML = 20 * 1024 * 1024         # document.xml 上限
+MAX_EMBEDDED_IMAGE = 10 * 1024 * 1024   # 单张内嵌图上限
+MAX_EMBEDDED_TOTAL = 30 * 1024 * 1024   # 内嵌图总大小上限
+MAX_PDF_BYTES = 20 * 1024 * 1024
+MAX_PDF_STREAMS = 300
+MAX_PDF_STREAM_DECOMPRESSED = 10 * 1024 * 1024
+MAX_PDF_TOTAL_DECOMPRESSED = 30 * 1024 * 1024
+MAX_EXTRACTED_CHARS = 500_000
+MAX_IMAGE_PIXELS = 25_000_000           # 图片像素上限（防像素炸弹）
+OCR_TOTAL_DEADLINE = 180                # 批量 OCR 总时限（秒）
+
+_XML_ILLEGAL_RE = re.compile(
+    "[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ufffe\uffff]")
+
+
+def strip_xml_illegal(text):
+    return _XML_ILLEGAL_RE.sub("", text or "")
+
+
+def _read_limited(fileobj, limit, what):
+    """限长读取：超过 limit 立即报错，不全量载入。"""
+    data = fileobj.read(limit + 1)
+    if len(data) > limit:
+        raise ReadError("%s过大（上限 %dMB），请拆分或压缩后再试。"
+                        % (what, limit // 1048576))
+    return data
+
 
 class ReadError(Exception):
     pass
@@ -23,12 +55,39 @@ class ReadError(Exception):
 def _read_docx(path):
     try:
         with zipfile.ZipFile(path) as z:
-            xml_bytes = z.read("word/document.xml")
-    except (zipfile.BadZipFile, KeyError, OSError) as e:
-        raise ReadError("docx 文件读不了（可能损坏或不是 Word 文档）：%s" % e)
-    root = ET.fromstring(xml_bytes)
+            infos = z.infolist()
+            if len(infos) > MAX_DOCX_ENTRIES:
+                raise ReadError("docx 内部文件过多，疑似异常文件，已拒绝解析。")
+            total = sum(i.file_size for i in infos)
+            if total > MAX_DOCX_UNCOMPRESSED:
+                raise ReadError("docx 解压后过大（上限 %dMB），"
+                                "疑似解压炸弹，已拒绝解析。"
+                                % (MAX_DOCX_UNCOMPRESSED // 1048576))
+            try:
+                info = z.getinfo("word/document.xml")
+            except KeyError:
+                raise ReadError("docx 里没有正文（word/document.xml），"
+                                "可能不是 Word 文档或文件已损坏。")
+            if info.file_size > MAX_DOCX_XML:
+                raise ReadError("docx 正文过大（上限 %dMB），已拒绝解析。"
+                                % (MAX_DOCX_XML // 1048576))
+            with z.open(info) as f:
+                xml_bytes = _read_limited(f, MAX_DOCX_XML, "docx 正文")
+    except ReadError:
+        raise
+    except (zipfile.BadZipFile, OSError, RuntimeError):
+        raise ReadError("docx 文件读不了：可能已损坏、被加密，"
+                        "或不是 Word 文档。请用 Word/WPS 打开确认后另存再试。")
+    if b"<!DOCTYPE" in xml_bytes[:4096] or b"<!ENTITY" in xml_bytes[:8192]:
+        raise ReadError("docx 正文含异常的 XML 实体声明，已拒绝解析。")
+    try:
+        root = ET.fromstring(xml_bytes)
+    except ET.ParseError:
+        raise ReadError("docx 正文 XML 损坏，解析不了："
+                        "请用 Word/WPS 打开确认后另存为新文件再试。")
     ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
     paragraphs = []
+    total_chars = 0
     for p in root.iter("{%s}p" % ns["w"]):
         texts = []
         for node in p.iter():
@@ -41,7 +100,11 @@ def _read_docx(path):
         line = "".join(texts).strip()
         if line:
             paragraphs.append(line)
-    text = "\n\n".join(paragraphs)
+            total_chars += len(line)
+            if total_chars > MAX_EXTRACTED_CHARS:
+                raise ReadError("docx 提取文字过长（上限 %d 字），请拆分后再审。"
+                                % MAX_EXTRACTED_CHARS)
+    text = strip_xml_illegal("\n\n".join(paragraphs))
     if len(text) < 20:
         raise ReadError("docx 里没提取到足够文字，请确认文档有正文内容。")
     return text
@@ -53,22 +116,40 @@ def _pdf_unescape(s):
     return s
 
 
+def _decompress_limited(raw, limit):
+    """限长解压：超过 limit 截断并标记，不全量展开（防流炸弹）。"""
+    decomp = zlib.decompressobj()
+    out = decomp.decompress(raw, limit + 1)
+    return out, len(out) > limit
+
+
 def _read_pdf(path):
     with open(path, "rb") as f:
-        data = f.read()
+        data = _read_limited(f, MAX_PDF_BYTES, "PDF 文件")
     if not data.startswith(b"%PDF"):
         raise ReadError("这不是有效的 PDF 文件。")
     chunks = []
+    total_decompressed = 0
+    stream_count = 0
     for m in re.finditer(rb"stream\r?\n(.*?)endstream", data, re.S):
+        stream_count += 1
+        if stream_count > MAX_PDF_STREAMS:
+            raise ReadError("PDF 内部数据流过多，疑似异常文件，已拒绝解析。")
         raw = m.group(1).rstrip(b"\r\n")
         try:
-            content = zlib.decompress(raw)
+            content, over = _decompress_limited(
+                raw, MAX_PDF_STREAM_DECOMPRESSED)
+            if over:
+                continue  # 单流解压超限：跳过该流，不展开
         except zlib.error:
             content = raw
+        total_decompressed += len(content)
+        if total_decompressed > MAX_PDF_TOTAL_DECOMPRESSED:
+            raise ReadError("PDF 解压后数据过大，疑似解压炸弹，已拒绝解析。")
         # 文字串：(....) Tj 与 [(..) -10 (..)] TJ
         for tm in re.finditer(rb"\((?:\\.|[^()\\])*\)\s*(?:Tj|TJ|')", content):
-            s = tm.group(0)
-            inner = s[1:s.rfind(b")")]
+            s_ = tm.group(0)
+            inner = s_[1:s_.rfind(b")")]
             try:
                 chunks.append(_pdf_unescape(inner.decode("utf-8")))
             except UnicodeDecodeError:
@@ -85,11 +166,14 @@ def _read_pdf(path):
                 chunks.append(b.decode("utf-16-be"))
             except (ValueError, UnicodeDecodeError):
                 pass
-    text = "\n".join(c.strip() for c in chunks if c.strip())
+        if sum(len(c) for c in chunks) > MAX_EXTRACTED_CHARS:
+            raise ReadError("PDF 提取文字过长（上限 %d 字），请拆分后再审。"
+                            % MAX_EXTRACTED_CHARS)
+    text = strip_xml_illegal("\n".join(c.strip() for c in chunks if c.strip()))
     if len(text) < 50:
         raise ReadError(
             "PDF 里没提取到足够文字。它可能是扫描件（图片 PDF），"
-            "本工具暂不支持 OCR：请先用扫描软件转成可复制文字的 PDF，"
+            "网页版可对扫描件做 OCR 识别；命令行版请先转成可复制文字的 PDF，"
             "或把合同内容存成 .docx / .txt 再审查。")
     return text
 
@@ -100,8 +184,19 @@ def read_contract_file(path):
     if ext not in SUPPORTED:
         raise ReadError("不支持的文件格式 %s，目前支持 txt / md / docx / pdf。" % ext)
     if ext in (".txt", ".md"):
-        with open(path, encoding="utf-8-sig") as f:
-            text = f.read()
+        with open(path, "rb") as f:
+            raw = _read_limited(f, MAX_TEXT_BYTES, "文本文件")
+        text = None
+        for enc in ("utf-8-sig", "gb18030"):
+            try:
+                text = raw.decode(enc)
+                break
+            except UnicodeDecodeError:
+                continue
+        if text is None:
+            raise ReadError("文本文件编码识别不了（不是 UTF-8/GBK），"
+                            "请另存为 UTF-8 后再试，或直接粘贴合同文字。")
+        text = strip_xml_illegal(text)
         if len(text.strip()) < 20:
             raise ReadError("文件内容太短，不像一份完整合同。")
         return text
@@ -117,6 +212,7 @@ def read_contract_file(path):
 import shutil
 import struct
 import subprocess
+import time
 
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
 SUPPORTED_ALL = SUPPORTED + IMAGE_EXTS
@@ -139,8 +235,54 @@ def _ocr_quality_warning(text):
     return ""
 
 
-def ocr_image_bytes(data):
-    """对一张图片字节做 OCR，返回文本。无引擎抛 ReadError 明示。"""
+def image_pixels(data):
+    """从文件头嗅探图片像素数（PNG/JPEG/WebP/GIF/BMP），识别不了返回 None。"""
+    try:
+        if data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) >= 24:
+            w, h = struct.unpack(">II", data[16:24])
+            return w * h
+        if data[:6] in (b"GIF87a", b"GIF89a") and len(data) >= 10:
+            w, h = struct.unpack("<HH", data[6:10])
+            return w * h
+        if data[:2] == b"BM" and len(data) >= 26:
+            w, h = struct.unpack("<ii", data[18:26])
+            return abs(w * h)
+        if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+            if data[12:16] == b"VP8X" and len(data) >= 30:
+                w = int.from_bytes(data[24:27], "little") + 1
+                h = int.from_bytes(data[27:30], "little") + 1
+                return w * h
+            return None
+        if data[:2] == b"\xff\xd8":  # JPEG：扫 SOF 标记
+            i = 2
+            while i + 9 < len(data):
+                if data[i] != 0xFF:
+                    i += 1
+                    continue
+                marker = data[i + 1]
+                if marker in (0xC0, 0xC1, 0xC2):
+                    h, w = struct.unpack(">HH", data[i + 5:i + 9])
+                    return w * h
+                if marker in (0xD8, 0xD9) or 0xD0 <= marker <= 0xD7:
+                    i += 2
+                    continue
+                seg = struct.unpack(">H", data[i + 2:i + 4])[0]
+                i += 2 + seg
+    except (struct.error, IndexError):
+        return None
+    return None
+
+
+def ocr_image_bytes(data, timeout=90):
+    """对一张图片字节做 OCR，返回文本。无引擎抛 ReadError 明示。
+    像素超限（像素炸弹）在调用引擎前拒绝。"""
+    if len(data) > MAX_EMBEDDED_IMAGE:
+        raise ReadError("图片过大（上限 %dMB），请压缩后再上传。"
+                        % (MAX_EMBEDDED_IMAGE // 1048576))
+    pixels = image_pixels(data)
+    if pixels is not None and pixels > MAX_IMAGE_PIXELS:
+        raise ReadError("图片像素过高（上限 %d 万像素），请缩小后再上传。"
+                        % (MAX_IMAGE_PIXELS // 10000))
     exe = shutil.which("tesseract")
     if not exe:
         raise ReadError(
@@ -149,10 +291,12 @@ def ocr_image_bytes(data):
     try:
         proc = subprocess.run(
             [exe, "stdin", "stdout", "-l", "chi_sim+eng", "--psm", "6"],
-            input=data, capture_output=True, timeout=90)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        raise ReadError("图片识别失败：%s" % e)
-    text = proc.stdout.decode("utf-8", "replace").strip()
+            input=data, capture_output=True, timeout=max(1, timeout))
+    except subprocess.TimeoutExpired:
+        raise ReadError("图片识别超时，请换一张更清晰、页数更少的图片。")
+    except OSError:
+        raise ReadError("图片识别失败，请换一张图片或粘贴文字。")
+    text = strip_xml_illegal(proc.stdout.decode("utf-8", "replace").strip())
     if proc.returncode != 0 and not text:
         raise ReadError("图片识别失败，图片可能损坏或格式不受支持。")
     return text
@@ -180,7 +324,8 @@ def _pdf_embedded_images(data):
         if b"/Subtype" not in header or b"/Image" not in header:
             continue
         if b"DCTDecode" in header:
-            images.append(raw)
+            if len(raw) <= MAX_EMBEDDED_IMAGE:
+                images.append(raw)
             continue
         if b"FlateDecode" not in header:
             continue
@@ -189,10 +334,13 @@ def _pdf_embedded_images(data):
         if not wm or not hm:
             continue
         width, height = int(wm.group(1)), int(hm.group(1))
-        if width <= 0 or height <= 0 or width * height > 40_000_000:
+        if width <= 0 or height <= 0 or width * height > MAX_IMAGE_PIXELS:
             continue
         try:
-            pixels = zlib.decompress(raw)
+            pixels, over = _decompress_limited(
+                raw, MAX_IMAGE_PIXELS * 4)
+            if over:
+                continue
         except zlib.error:
             continue
         if b"DeviceRGB" in header:
@@ -212,25 +360,46 @@ def _pdf_embedded_images(data):
 
 def _docx_embedded_images(path):
     images = []
+    total = 0
     try:
         with zipfile.ZipFile(path) as z:
-            for name in z.namelist():
+            if len(z.infolist()) > MAX_DOCX_ENTRIES:
+                return []
+            for info in z.infolist():
                 if len(images) >= MAX_OCR_IMAGES:
                     break
-                if name.startswith("word/media/") and \
-                        os.path.splitext(name)[1].lower() in IMAGE_EXTS + (".bmp", ".gif", ".tiff"):
-                    images.append(z.read(name))
-    except (zipfile.BadZipFile, OSError):
+                name = info.filename
+                if not (name.startswith("word/media/")
+                        and os.path.splitext(name)[1].lower()
+                        in IMAGE_EXTS + (".bmp", ".gif", ".tiff")):
+                    continue
+                # 先看解压后声明大小，超限不读（防内嵌图炸弹）
+                if info.file_size > MAX_EMBEDDED_IMAGE:
+                    continue
+                if total + info.file_size > MAX_EMBEDDED_TOTAL:
+                    break
+                with z.open(info) as f:
+                    data = f.read(MAX_EMBEDDED_IMAGE + 1)
+                if len(data) > MAX_EMBEDDED_IMAGE:
+                    continue
+                total += len(data)
+                images.append(data)
+    except (zipfile.BadZipFile, OSError, RuntimeError):
         pass
     return images
 
 
 def _ocr_images(images):
-    """批量 OCR，返回 (合并文本, 成功张数)。单张失败不拖垮整份。"""
+    """批量 OCR，返回 (合并文本, 成功张数)。单张失败不拖垮整份；
+    总时限 OCR_TOTAL_DEADLINE 秒，超时停止后续图片。"""
     texts, ok = [], 0
+    deadline = time.monotonic() + OCR_TOTAL_DEADLINE
     for img in images:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
         try:
-            t = ocr_image_bytes(img)
+            t = ocr_image_bytes(img, timeout=min(90, remaining))
         except ReadError:
             continue
         if t.strip():
@@ -247,7 +416,7 @@ def read_contract_detailed(path):
             "source_kind": ext.lstrip(".") or "unknown"}
     if ext in IMAGE_EXTS:
         with open(path, "rb") as f:
-            data = f.read()
+            data = _read_limited(f, MAX_EMBEDDED_IMAGE, "图片文件")
         text = ocr_image_bytes(data)
         meta.update(ocr_used=True, ocr_images=1,
                     ocr_warning=_ocr_quality_warning(text))
@@ -278,7 +447,7 @@ def read_contract_detailed(path):
         return text, meta
     if ext == ".pdf":
         with open(path, "rb") as f:
-            data = f.read()
+            data = _read_limited(f, MAX_PDF_BYTES, "PDF 文件")
         if not data.startswith(b"%PDF"):
             raise ReadError("这不是有效的 PDF 文件。")
         try:

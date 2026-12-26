@@ -146,6 +146,24 @@ def find_cases(contract_type="", category="", risk_id="", text=""):
             and (not contract_type or c["contract_type"] == contract_type)]
 
 
+def _region_of(case):
+    """案例地域口径：地方规则/地方裁判须标地域，勿直接套用到其他地区。"""
+    hay = case.get("court", "") + case.get("source_name", "") \
+        + case.get("source_url", "")
+    if "court.gov.cn" in hay or "gongbao" in hay:
+        return "全国（最高法/人社部发布）"
+    for name, keys in (("北京", ("北京", "rsj.beijing", "sfj.beijing")),
+                       ("江苏", ("江苏", "昆山", "jsfy")),
+                       ("上海", ("上海", "hshfy"))):
+        if any(k in hay for k in keys):
+            return name + "（地方口径，异地慎套用）"
+    return "地域未披露"
+
+
+def _year_text(case):
+    return "%d年" % case["year"] if case.get("year") else "年份未披露"
+
+
 def render_case_block(contract_type="", category="", risk_id="", text=""):
     """问题卡片案例栏：案情/观点/结果/来源/相似点/不保证同判。"""
     hits = find_cases(contract_type, category, risk_id, text)
@@ -154,10 +172,11 @@ def render_case_block(contract_type="", category="", risk_id="", text=""):
     lines = []
     for c in hits:
         lines.append(
-            "【%s】%s。法院/仲裁观点：%s。结果：%s。相似点：%s。"
+            "【%s · %s · %s】%s。法院/仲裁观点：%s。结果：%s。相似点：%s。"
             "（案号：%s；%s；来源：%s %s）个案结果不保证你的案件同样判决，"
-            "当事人已脱敏。" % (
-                c["risk_id"], c["summary"], c["court_view"], c["outcome"],
+            "当事人已脱敏；地方规则与旧年份口径可能已变化。" % (
+                c["risk_id"], _year_text(c), _region_of(c), c["summary"],
+                c["court_view"], c["outcome"],
                 c["similarity"], c["case_no"], c["court"],
                 c["source_name"], c["source_url"]))
     return "\n".join(lines)
@@ -169,5 +188,6 @@ def case_hook(contract_type="", category="", risk_id="", text=""):
     if not hits:
         return NO_CASE_TEXT
     c = hits[0]
-    return "%s（%s，来源：%s %s；个案不保证同判）" % (
-        c["outcome"], c["risk_id"], c["source_name"], c["source_url"])
+    return "%s（%s · %s · %s，来源：%s %s；个案不保证同判）" % (
+        c["outcome"], c["risk_id"], _year_text(c), _region_of(c),
+        c["source_name"], c["source_url"])

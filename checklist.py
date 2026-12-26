@@ -34,16 +34,61 @@ RULES = [
 ]
 
 
+# 缺失项分档（法律审查修复）：
+# - 法定必备：法律明文要求合同应当具备的条款，整改版补入占位条款，
+#   但默认未选、须用户主动勾选接受才进清洁版；
+# - 建议约定：写清可减少争议，只提示、不自动补入正文；
+# - 可选：不写不影响法定权利，不补入、仅提示知悉。
+TIER_REQUIRED = "法定必备"
+TIER_SUGGESTED = "建议约定"
+TIER_OPTIONAL = "可选"
+
+# 通用类别默认分档（类型专属覆盖见 TYPE_TIER_OVERRIDES）
+_CATEGORY_TIER = {
+    "不可抗力": TIER_OPTIONAL,      # 有法定免责规则，不写也能主张
+    "保密": TIER_SUGGESTED,
+    "知识产权": TIER_SUGGESTED,
+}
+_TYPE_TIER_OVERRIDES = {
+    # 《劳动合同法》第十七条必备条款：期限/工作内容地点/工时休假/
+    # 劳动报酬/社会保险/劳动保护；试用期非必备（可选），
+    # 经济补偿/年假/规章制度/争议路径为建议写清（法定权利不因未写丧失）
+    "劳动合同": {
+        "期限与续约": TIER_REQUIRED, "工作内容与地点": TIER_REQUIRED,
+        "工作时间与休息休假": TIER_REQUIRED, "劳动报酬": TIER_REQUIRED,
+        "社会保险": TIER_REQUIRED, "劳动保护": TIER_REQUIRED,
+        "试用期": TIER_OPTIONAL, "经济补偿": TIER_SUGGESTED,
+        "年假与假期": TIER_SUGGESTED, "规章制度": TIER_SUGGESTED,
+        "争议解决路径": TIER_SUGGESTED, "管辖与争议解决": TIER_SUGGESTED,
+    },
+    # 劳务派遣：许可/三性/同工同酬/社保主体/派遣协议内容为法定要求
+    "劳务派遣": {
+        "派遣资质许可": TIER_REQUIRED, "岗位三性": TIER_REQUIRED,
+        "同工同酬": TIER_REQUIRED, "社保缴纳主体": TIER_REQUIRED,
+        "派遣协议告知": TIER_REQUIRED, "退回与无工作期间": TIER_SUGGESTED,
+        "工伤责任": TIER_SUGGESTED, "经济补偿主体": TIER_SUGGESTED,
+    },
+    "租赁": {"合同备案": TIER_OPTIONAL, "续租优先": TIER_OPTIONAL},
+    "普通采购": {"定金": TIER_OPTIONAL},
+}
+
+
+def tier_for(contract_type, category):
+    return (_TYPE_TIER_OVERRIDES.get(contract_type, {}).get(category)
+            or _CATEGORY_TIER.get(category, TIER_SUGGESTED))
+
+
 def check_missing(full_text):
     """检查全文（首部+条款）缺哪些类别，返回缺失项列表。
 
-    返回 [{"category": 类别, "hint": 缺失提示}, ...]，无缺失返回 []。
+    返回 [{"category", "hint", "tier"}, ...]，无缺失返回 []。
     """
     text = full_text or ""
     missing = []
     for category, keywords, hint in RULES:
         if not any(kw in text for kw in keywords):
-            missing.append({"category": category, "hint": hint})
+            missing.append({"category": category, "hint": hint,
+                            "tier": tier_for("通用", category)})
     return missing
 
 
@@ -212,10 +257,15 @@ def dedupe_missing(missing):
 def check_missing_typed(full_text, contract_type="通用"):
     """通用规则（去掉该类型不适用的）+ 类型专属规则一起查，近义项去重。"""
     exclude = TYPE_EXCLUDE.get(contract_type, set())
-    missing = [m for m in check_missing(full_text)
-               if m["category"] not in exclude]
+    missing = []
+    for m in check_missing(full_text):
+        if m["category"] in exclude:
+            continue
+        m = dict(m, tier=tier_for(contract_type, m["category"]))
+        missing.append(m)
     text = full_text or ""
     for category, keywords, hint in TYPE_RULES.get(contract_type, []):
         if not any(kw in text for kw in keywords):
-            missing.append({"category": category, "hint": hint})
+            missing.append({"category": category, "hint": hint,
+                            "tier": tier_for(contract_type, category)})
     return dedupe_missing(missing)

@@ -64,7 +64,7 @@ def _save_rectified(version, base):
 
 
 def _print_placeholders(placeholders):
-    print("⚠️ 整改版还有 %d 处占位符未填写，清洁版（签署版）导出已被拦截："
+    print("⚠️ 整改版还有 %d 处占位符未填写，清洁版整改建议稿导出已被拦截："
           % len(placeholders))
     for p in placeholders:
         print("   - %s：%s" % (p["label"], p["placeholder"]))
@@ -73,7 +73,7 @@ def _print_placeholders(placeholders):
 
 def _print_blockers(blockers):
     if blockers:
-        print("⚠️ 一致性校验/整改未解决共 %d 项，清洁版（签署版）导出已被拦截："
+        print("⚠️ 一致性校验/整改未解决共 %d 项，清洁版整改建议稿导出已被拦截："
               % len(blockers))
         for i in blockers:
             print("   - [%s] %s" % (i["type"], i["detail"]))
@@ -217,7 +217,7 @@ def cmd_iterate(argv):
 
 
 def cmd_export_clean(argv):
-    parser = argparse.ArgumentParser(description="导出清洁版（占位符未填则拦截）")
+    parser = argparse.ArgumentParser(description="导出清洁版整改建议稿（占位符未填/未决定则拦截）")
     parser.add_argument("--state", required=True, help="整改状态 JSON")
     args = parser.parse_args(argv)
     with open(args.state, encoding="utf-8") as f:
@@ -231,7 +231,7 @@ def cmd_export_clean(argv):
     base = state.get("base") or os.path.join(
         _reports_dir(), version["source_name"])
     saved, _, _ = _save_rectified(version, base)
-    print("清洁版已导出（v%d）：" % version["version"])
+    print("清洁版整改建议稿已导出（签署前请人工复核）（v%d）：" % version["version"])
     for p in saved:
         print("已保存：%s" % p)
     return 0

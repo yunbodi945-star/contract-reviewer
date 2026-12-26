@@ -10,7 +10,9 @@ Key 只从环境变量/.env 读，代码里绝不出现 Key 字符串；.env 已
 """
 import json
 import os
+import re
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -96,8 +98,8 @@ def _chat_via_helper(messages):
     except (OSError, subprocess.TimeoutExpired):
         raise LLMError("调用模型超时或失败，请稍后重试。", retryable=True)
     if proc.returncode != 0:
-        raise LLMError("调用模型失败：%s" % (proc.stderr.strip()[:200] or "未知错误"),
-                       retryable=True)
+        # 不回显子进程 stderr（可能含内部路径/凭据线索），只给人话
+        raise LLMError("调用模型失败，请稍后重试。", retryable=True)
     try:
         data = json.loads(proc.stdout)
         return data["text"].strip(), data.get("usage", {}) or {}
@@ -128,12 +130,73 @@ def _chat_once(messages):
     )
 
 
-def chat(messages, sleep_fn=time.sleep):
-    """调用模型，带重试策略。返回 (回答文本, usage字典)。"""
+# ---------------- 全局日预算（防刷额度，锁内预扣） ----------------
+# 每次真实调用（含重试）在发起前预扣 1 次，计数在锁内完成，
+# 并发请求无法绕过；按本地日期重置。DAILY_LLM_LIMIT 可配（默认 1000）。
+_budget_lock = threading.Lock()
+_budget_date = None
+_budget_count = 0
+
+
+def _daily_llm_limit():
     try:
-        return _chat_once(messages)
+        return max(0, int(os.environ.get("DAILY_LLM_LIMIT", "1000")))
+    except ValueError:
+        return 1000
+
+
+def try_consume_llm_budget():
+    """预扣一次全局日 LLM 调用额度；超限返回 False。"""
+    global _budget_date, _budget_count
+    import datetime
+    today = datetime.date.today().isoformat()
+    with _budget_lock:
+        if today != _budget_date:
+            _budget_date, _budget_count = today, 0
+        if _budget_count >= _daily_llm_limit():
+            return False
+        _budget_count += 1
+        return True
+
+
+def llm_budget_status():
+    with _budget_lock:
+        return {"date": _budget_date, "used": _budget_count,
+                "limit": _daily_llm_limit()}
+
+
+def _reset_llm_budget_for_test():
+    global _budget_date, _budget_count
+    with _budget_lock:
+        _budget_date, _budget_count = None, 0
+
+
+_XML_ILLEGAL_RE = re.compile(
+    "[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ufffe\uffff]")
+
+
+def strip_xml_illegal(text):
+    """剥离 XML 1.0 非法字符（控制字符等），防导出 docx 损坏/注入。"""
+    return _XML_ILLEGAL_RE.sub("", text or "")
+
+
+def chat(messages, sleep_fn=time.sleep):
+    """调用模型，带重试策略。返回 (回答文本, usage字典)。
+
+    每次尝试（含重试）先预扣全局日预算，超限直接报错不发起调用。
+    """
+    if not try_consume_llm_budget():
+        raise LLMError("今日模型调用次数已达全局上限（%d 次/天），"
+                       "为控制额度成本请明天再来。" % _daily_llm_limit())
+    try:
+        text, usage = _chat_once(messages)
+        return strip_xml_illegal(text), usage
     except LLMError as first:
         if not first.retryable:
             raise
         sleep_fn(5 if "限流" in first.message else 2)
-        return _chat_once(messages)
+        if not try_consume_llm_budget():
+            raise LLMError("今日模型调用次数已达全局上限（%d 次/天），"
+                           "为控制额度成本请明天再来。" % _daily_llm_limit())
+        text, usage = _chat_once(messages)
+        return strip_xml_illegal(text), usage

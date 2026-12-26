@@ -18,9 +18,13 @@ import rectifier
 import splitter
 
 BATCH_SIZE = int(os.environ.get("REVIEW_BATCH_SIZE", "4"))
+MAX_CLAUSES = 200          # 单份合同条款数上限（防额度滥用）
+MAX_CLAUSE_CHARS = 30_000  # 单条条款字符上限
+MAX_CALLS_PER_REVIEW = 60  # 单次审查模型调用上限（含解析重试）
 
 DISCLAIMER = (
-    "免责声明：本报告由 AI 生成，仅供签约前初筛参考，不构成法律意见，"
+    "免责声明：本报告由 AI 生成，风险库/法条/案例由 agent 审校、"
+    "非执业律师审校，仅供签约前初筛参考，不构成法律意见，"
     "不能替代执业律师的审查。重大合同请咨询律师后再签署。"
 )
 
@@ -87,6 +91,21 @@ def review_contract(text, chat_fn, stance="中立", contract_type="通用"):
     clauses = split["clauses"]
     if not clauses:
         raise ReviewError("合同文本为空，切不出条款")
+    if len(clauses) > MAX_CLAUSES:
+        raise ReviewError("合同条款过多（%d 条，上限 %d 条），"
+                          "请拆分后分段审查。" % (len(clauses), MAX_CLAUSES))
+    for c in clauses:
+        if len(c["text"]) > MAX_CLAUSE_CHARS:
+            raise ReviewError("%s 过长（上限 %d 字），请拆分该条后再审。"
+                              % (c["label"], MAX_CLAUSE_CHARS))
+    call_count = [0]
+
+    def counted_chat(messages):
+        call_count[0] += 1
+        if call_count[0] > MAX_CALLS_PER_REVIEW:
+            raise ReviewError("单次审查模型调用已达上限（%d 次），"
+                              "请拆分合同后重试。" % MAX_CALLS_PER_REVIEW)
+        return chat_fn(messages)
     missing = checklist.check_missing_typed(text, contract_type)
 
     all_results = {}
@@ -101,7 +120,7 @@ def review_contract(text, chat_fn, stance="中立", contract_type="通用"):
         raw = ""
         # 解析失败重试 1 次（把错误告诉模型让它重出），再失败就整批报错
         try:
-            raw, usage = chat_fn(messages)
+            raw, usage = counted_chat(messages)
             batch_results = parse_results(raw, expected)
         except ReviewError as first_err:
             retry_messages = messages + [
@@ -110,16 +129,26 @@ def review_contract(text, chat_fn, stance="中立", contract_type="通用"):
                     "上次输出无法解析（%s）。请严格按要求只输出 JSON 对象，"
                     "且每条条款都要有结果。" % first_err},
             ]
-            raw, usage = chat_fn(retry_messages)
+            raw, usage = counted_chat(retry_messages)
             batch_results = parse_results(raw, expected)
         all_results.update(batch_results)
         for k in total_usage:
             total_usage[k] += int((usage or {}).get(k, 0) or 0)
 
     merged = []
+    citation_intercepts = []
     for c in clauses:
         item = dict(c)
         item.update(all_results[c["index"]])
+        # 法条编号/案号输出拦截：模型自创引用替换为标记并记录
+        for field in ("problem", "suggestion", "revised"):
+            cleaned, found = rectifier.strip_legal_citations(
+                item.get(field, ""))
+            if found:
+                item[field] = cleaned
+                citation_intercepts.append(
+                    {"index": c["index"], "label": c["label"],
+                     "field": field, "citations": found})
         merged.append(item)
     return {
         "stance": stance,
@@ -130,6 +159,8 @@ def review_contract(text, chat_fn, stance="中立", contract_type="通用"):
         "missing": missing,
         "results": merged,
         "usage": total_usage,
+        "citation_intercepts": citation_intercepts,
+        "llm_calls": call_count[0],
     }
 
 
@@ -182,11 +213,32 @@ def render_report(review, source_name="合同"):
             r["category"], summary))
     lines.append("")
 
+    if review.get("citation_intercepts"):
+        lines.append("## ⚠️ 法条编号/案号拦截（程序校验）")
+        lines.append("")
+        lines.append("模型输出中自创的法条编号/案号已替换为拦截标记，"
+                     "法条依据只以已核实法条库为准：")
+        for ci in review["citation_intercepts"]:
+            lines.append("- %s：%s" % (ci["label"],
+                                       "、".join(ci["citations"])))
+        lines.append("")
+    anomalies = rectifier.detect_text_anomalies(review)
+    if anomalies:
+        lines.append("## ⚠️ 主体错字标记（未自动修正）")
+        lines.append("")
+        for a in anomalies:
+            lines.append("- %s「%s」%s，请人工核对义务主体"
+                         % (a["label"], a["term"], a["note"]))
+        lines.append("")
     if review["missing"]:
-        lines.append("## 缺失条款提示（规则检查）")
+        lines.append("## 缺失条款提示（规则检查，分档）")
+        lines.append("")
+        lines.append("法定必备=整改版已补入占位条款、默认未选须主动勾选；"
+                     "建议约定=只提示不自动补入；可选=不补入、仅提示知悉。")
         lines.append("")
         for m in review["missing"]:
-            lines.append("- **%s**：%s" % (m["category"], m["hint"]))
+            lines.append("- **%s**（%s）：%s" % (
+                m["category"], m.get("tier", "建议约定"), m["hint"]))
         lines.append("")
     else:
         lines.append("## 缺失条款提示（规则检查）")
@@ -212,6 +264,11 @@ def render_report(review, source_name="合同"):
             lines.append("- **建议改后条款（可直接替换）**：")
             lines.append("")
             lines.append("> %s" % rectifier.sanitize_party_typos(r["revised"], review.get("stance", "中立")).replace("\n", "\n> "))
+        if r["level"] in ("高", "中") and \
+                review.get("contract_type") != "劳动合同":
+            lines.append("- **法条依据/相似案例**：该合同类型暂无法条依据库"
+                         "与相似案例库（仅劳动合同已建），以上为风险逻辑"
+                         "初筛，签署前请人工核对现行规定。")
         if r["level"] in ("高", "中"):
             _rids = legal_library.match_risk_ids(
                 review.get("contract_type", ""), r["category"],

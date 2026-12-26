@@ -78,9 +78,9 @@ check("首页文件拖拽第一入口 + 图片支持 + 粘贴次要入口",
       and "粘贴合同文字" in html)
 check("苹果式界面关键元素（大标题/步骤/信任徽章）",
       "陪你改到满意为止" in html and "上传" in html and "整改" in html
-      and "法条与真实案例带来源" in html)
+      and "劳动合同附法条与案例" in html)
 check("Apple 精确参数（画布/正文/次级/唯一强调色/字距）",
-      all(x in html for x in ["#F5F5F7", "#1D1D1F", "#6E6E73", "#0071E3",
+      all(x in html for x in ["#F5F5F7", "#1D1D1F", "#5F5F66", "#0071E3",
                               "letter-spacing:-.035em", "line-height:1.08"]))
 check("同心圆角 R28=R20+padding8 + Bento 网格",
       "--r-outer:28px" in html and "--r-inner:20px" in html
@@ -134,12 +134,13 @@ check("六类场景卡横滚 + 点击预选类型立场",
 check("成果预览左右分栏 + 静态示意明示不冒充真实结论",
       'class="preview"' in html and "静态示意，非真实审查结论" in html
       and "整改后" in html and "grid-template-columns:1fr 1.15fr" in html)
-check("FAQ 折叠四问（隐私/准确性/收费设想/不支持）",
+check("FAQ 折叠四问（隐私/准确性/收费未定/不支持）",
       all(x in html for x in ["我的合同会被存下来吗", "能替代律师吗",
-                              "收费设想（尚未上线）", "什么合同审不了"]))
+                              "暂无收费功能", "什么合同审不了"]))
 check("数据条如实口径 + 无虚假评价/logo",
       "召回评估" in html and "数字偏乐观，盲测待做" in html
-      and "12 个" in html and "官方来源逐页核实" in html
+      and "12 个官方来源相似案例" in html and "其余五类" in html
+      and "暂无法条/案例库" in html
       and "用户评价" not in html and "客户案例" not in html)
 check("网页层无 emoji 图标（色点承担层级）",
       all(x not in html for x in ["🔴", "🟠", "🟡", "🟢"])
@@ -376,6 +377,181 @@ try:
     check("日期变化后日上限重置", code == 200)
 finally:
     webapp._today_str = _orig_today
+
+print("== 最终审查必须修：安全/界面回归 ==")
+import socket as _socket
+
+# 脱敏扩围 + 随机后缀 + 跨消息共享 mapping
+_src = ("星野云科技有限公司，金额¥1,200,000，另付5万元与伍万元，"
+        "手机138-1234-5678，邮箱a@b.com，银行卡6222 0212 3456 7890，"
+        "信用代码91110108MA01ABCD2X，身份证110101199001011234")
+_masked, _mp = webapp.desensitize(_src)
+check("脱敏扩围万/¥/银行卡/邮箱/信用代码/分隔手机号",
+      all(x not in _masked for x in
+          ["1,200,000", "5万元", "伍万元", "138-1234", "a@b.com",
+           "6222", "91110108", "1101011990"])
+      and "·" in _masked, _masked)
+check("脱敏还原完整", webapp.restore_text(_masked, _mp) == _src)
+_masked2, _ = webapp.desensitize("再次提到5万元", _mp)
+check("跨消息共享mapping同实体同占位符",
+      [p for p, o in _mp.items() if o == "5万元"][0] in _masked2)
+
+# 前端：未决定/无障碍/触控/移动端/结果前移/状态显式
+check("前端默认未决定+aria+焦点管理",
+      'value="undecided" checked' in html and "aria-live" in html
+      and "aria-pressed" in html and 'tabindex="0" role="button"' in html
+      and "resultTitle" in html)
+check("触控≥44px+输入16px防iOS缩放",
+      "min-height:44px" in html and "font-size:16px;min-height:44px" in html)
+check("移动端上传提前+Bento两列",
+      ".upload-card{order:3}" in html
+      and ".bento{grid-template-columns:1fr 1fr}" in html)
+check("骨架/结果在上传卡下方（预览之前）",
+      html.index('id="uploadCard"') < html.index('id="skeleton"')
+      < html.index('id="result"') < html.index("审完长这样"))
+check("mock/OCR状态显式+信任文案改实",
+      'id="modeBadge"' in html and "服务器内存中还原" in html
+      and "可能漏检" in html and "绝不编造" not in html
+      and "收费设想" not in html and "本地还原" not in html)
+check("示例防连点/覆盖确认/init竞态",
+      "_sampleRunning" in html and "覆盖它" in html
+      and "初始化失败" in html and 'id="reviewBtn" onclick="doReview()" disabled' in html)
+
+def _serve(store_obj):
+    srv = webapp.make_server("127.0.0.1", 0, store_obj)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, "http://127.0.0.1:%d" % srv.server_address[1]
+
+def _req(base, path, data=None, token=None, code=None, raw=None,
+         ctype="application/json"):
+    headers = {"Content-Type": ctype}
+    if token:
+        headers["X-Session"] = token
+    if code is not None:
+        headers["X-Access-Code"] = code
+    body = raw if raw is not None else (
+        json.dumps(data).encode() if data is not None else None)
+    r = urllib.request.Request(base + path, data=body, headers=headers,
+                               method="POST" if body is not None else "GET")
+    try:
+        with urllib.request.urlopen(r) as resp:
+            return resp.status, resp.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read()
+
+# 全局日 LLM 预算：review/iterate/ask 全计
+_store_b = webapp.Store(mock=True, access_code="", daily_review_limit=100,
+                        daily_llm_limit=3)
+_srv_b, _base_b = _serve(_store_b)
+_code, _body = _req(_base_b, "/api/session", {})
+_tok_b = json.loads(_body)["token"]
+_code, _body = _req(_base_b, "/api/review",
+                    {"text": SAMPLE, "stance": "乙方",
+                     "contract_type": "劳动合同", "desensitize": False},
+                    token=_tok_b)
+_state_b = json.loads(_body)
+check("预算内审查通过（3次调用内）", _code == 200, _code)
+_code, _body = _req(_base_b, "/api/ask",
+                    {"index": 1, "question": "不改会怎样"}, token=_tok_b)
+# mock ask 不调模型；用 iterate comment 触发模型调用耗预算
+_dec_b = {str(c["index"]): {"action": "comment", "comment": "改一下"}
+          for c in _state_b["cards"][:5]}
+_code, _body = _req(_base_b, "/api/iterate",
+                    {"decisions": _dec_b, "fills": {}}, token=_tok_b)
+check("全局日LLM预算超限429（iterate计入）",
+      _code == 429 and "上限" in _body.decode(), (_code, _body[:200]))
+_srv_b.shutdown()
+
+# iterate 单会话上限 + 会话总数上限 + 导出 md
+_store_c = webapp.Store(mock=True, access_code="", daily_review_limit=100,
+                        daily_llm_limit=10000, iterate_limit=1,
+                        max_sessions=2)
+_srv_c, _base_c = _serve(_store_c)
+_toks = []
+for _i in range(3):
+    _code, _body = _req(_base_c, "/api/session", {})
+    _toks.append((_code, json.loads(_body).get("token")))
+check("会话总数上限", _toks[0][0] == 200 and _toks[2][0] == 429, _toks)
+_tok_c = _toks[0][1]
+_code, _body = _req(_base_c, "/api/review",
+                    {"text": SAMPLE, "stance": "乙方",
+                     "contract_type": "劳动合同", "desensitize": False},
+                    token=_tok_c)
+for _kind, _name in [("report", "审查报告"), ("onepage", "一页纸"),
+                     ("decisions", "决策留痕")]:
+    _code, _body = _req(_base_c, "/api/export?kind=" + _kind, token=_tok_c)
+    check("网页导出%s md" % _name,
+          _code == 200 and _name.encode() in _body, _code)
+_code, _ = _req(_base_c, "/api/iterate",
+                {"decisions": {}, "fills": {}}, token=_tok_c)
+_code2, _body2 = _req(_base_c, "/api/iterate",
+                      {"decisions": {}, "fills": {}}, token=_tok_c)
+check("iterate单会话上限", _code == 200 and _code2 == 429,
+      (_code, _code2))
+# 条款数上限 API 预检
+_many_text = "\n".join("第%d条 条款\n内容%d。" % (i, i) for i in range(1, 202))
+_code, _body = _req(_base_c, "/api/review",
+                    {"text": _many_text, "stance": "中立",
+                     "contract_type": "通用"}, token=_tok_c)
+check("条款超200 API拒绝413", _code == 413, _code)
+_srv_c.shutdown()
+
+# 口令失败限流退避
+_store_d = webapp.Store(mock=True, access_code="right-code-123",
+                        daily_review_limit=10)
+_srv_d, _base_d = _serve(_store_d)
+_codes = [_req(_base_d, "/", code="wrong")[0] for _ in range(6)]
+check("口令失败5次后退避429", _codes[-1] == 429, _codes)
+_code, _ = _req(_base_d, "/", code="right-code-123")
+check("退避期间正确口令也限流", _code == 429, _code)
+_srv_d.shutdown()
+
+# 非回环无口令拒绝启动
+_saved_code = os.environ.pop("ACCESS_CODE", None)
+try:
+    webapp.main(["--host", "0.0.0.0", "--port", "0", "--mock"])
+    check("非回环无ACCESS_CODE拒绝启动", False)
+except SystemExit as _e:
+    check("非回环无ACCESS_CODE拒绝启动", "拒绝启动" in str(_e))
+finally:
+    if _saved_code is not None:
+        os.environ["ACCESS_CODE"] = _saved_code
+
+# Content-Length 校验（原始 socket）
+_store_e = webapp.Store(mock=True, access_code="")
+_srv_e, _base_e = _serve(_store_e)
+_port_e = _srv_e.server_address[1]
+def _raw_req(payload):
+    with _socket.create_connection(("127.0.0.1", _port_e), timeout=5) as sk:
+        sk.sendall(payload)
+        return sk.recv(4096).decode("utf-8", "replace")
+_resp = _raw_req(b"POST /api/session HTTP/1.1\r\nHost: x\r\n"
+                 b"Content-Length: -5\r\n\r\n")
+check("负Content-Length拒绝400", " 400 " in _resp.split("\r\n")[0], _resp[:80])
+_resp = _raw_req(b"POST /api/session HTTP/1.1\r\nHost: x\r\n"
+                 b"Content-Length: abc\r\n\r\n")
+check("非法Content-Length拒绝400", " 400 " in _resp.split("\r\n")[0], _resp[:80])
+_resp = _raw_req(b"POST /api/session HTTP/1.1\r\nHost: x\r\n"
+                 b"Content-Length: 99999999\r\n\r\n")
+check("超限Content-Length拒绝413", " 413 " in _resp.split("\r\n")[0], _resp[:80])
+_srv_e.shutdown()
+
+# 内部异常不回显
+def _boom_chat(messages):
+    raise RuntimeError("secret-internal-detail-xyz")
+_store_f = webapp.Store(chat_fn=_boom_chat, mock=False, access_code="",
+                        daily_review_limit=10, daily_llm_limit=100)
+_srv_f, _base_f = _serve(_store_f)
+_code, _body = _req(_base_f, "/api/session", {})
+_tok_f = json.loads(_body)["token"]
+_code, _body = _req(_base_f, "/api/review",
+                    {"text": SAMPLE, "stance": "乙方",
+                     "contract_type": "劳动合同"}, token=_tok_f)
+check("内部异常不回显细节",
+      _code == 500 and b"secret-internal" not in _body, (_code, _body[:200]))
+_srv_f.shutdown()
+
+
 server2.shutdown()
 
 server.shutdown()
