@@ -87,13 +87,46 @@ check("同心圆角 R28=R20+padding8 + Bento 网格",
       and "--pad:8px" in html and 'class="bento"' in html)
 check("液态玻璃 + 镜面内高光 + 光标追光",
       "backdrop-filter:blur(24px) saturate(180%)" in html
-      and "inset 0 1px 0 rgba(255,255,255,.6)" in html
+      and "--highlight:rgba(255,255,255,.6)" in html
+      and "inset 0 1px 0 var(--highlight)" in html
       and "--mx" in html and "pointermove" in html)
 check("弹簧动效 + 胶囊滑动 + reduced-motion 降级",
       "cubic-bezier(.34,1.56,.64,1)" in html and "step-pill" in html
       and "prefers-reduced-motion" in html)
-check("禁用蓝紫渐变/大黑阴影",
-      "linear-gradient" not in html and "rgba(0,0,0,.3" not in html)
+check("禁用蓝紫渐变/大黑阴影（仅骨架中性 shimmer 渐变）",
+      html.count("linear-gradient") == 1
+      and "var(--surface-2) 25%" in html
+      and "purple" not in html and "rgba(0,0,0,.3" not in html)
+check("设计令牌统一（语义色/间距/字阶/时长）",
+      all(x in html for x in ["--surface:", "--surface-2:", "--text-1:",
+                              "--text-2:", "--accent-text:", "--space-4:",
+                              "--fs-display:", "--fs-title:", "--fs-body:",
+                              "--dur-fast:180ms", "--dur-slow:400ms"]))
+check("暗色模式完整适配 + 手动切换记忆",
+      "prefers-color-scheme:dark" in html
+      and ':root[data-theme="dark"]' in html
+      and "--canvas:#000000" in html and "--card:#1C1C1E" in html
+      and "--accent-text:#2997FF" in html
+      and 'id="themeBtn"' in html
+      and "localStorage.setItem('theme'" in html
+      and "prefers-color-scheme:dark" in webapp.GATE_HTML
+      and ':root[data-theme="dark"]' in webapp.GATE_HTML)
+check("玻璃二八（玻璃仅顶栏/拖拽/口令，步骤与卡片实色）",
+      html.count("backdrop-filter:blur(24px)") == 4  # 顶栏+拖拽，各含 -webkit- 前缀
+      and ".steps{position:relative" in html
+      and "background:var(--card);border:1px solid var(--line);box-shadow:var(--shadow)}" in html)
+check("骨架屏延迟200ms + 进度文案 + 防CLS预留",
+      'id="skeleton"' in html and "sk-line" in html and "shimmer" in html
+      and "},200)}" in html and "showSkeleton([" in html
+      and "#result{min-height:160px}" in html
+      and ".skeleton{min-height:340px}" in html)
+check("按钮 loading 态防重复点击（审查/迭代/咨询/下载）",
+      "button.loading" in html and "setLoading($('reviewBtn'),true" in html
+      and "iterate(this)" in html and ",this)" in html
+      and "btn.disabled=on" in html)
+check("网页层无 emoji 图标（色点承担层级）",
+      all(x not in html for x in ["🔴", "🟠", "🟡", "🟢"])
+      and webapp.LEVEL_LABEL["高"] == "必须改")
 check("口令页液态玻璃与同心圆角",
       "backdrop-filter:blur(24px) saturate(180%)" in webapp.GATE_HTML
       and "border-radius:28px" in webapp.GATE_HTML
