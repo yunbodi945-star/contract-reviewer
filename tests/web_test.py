@@ -79,6 +79,26 @@ check("首页文件拖拽第一入口 + 图片支持 + 粘贴次要入口",
 check("苹果式界面关键元素（大标题/步骤/信任徽章）",
       "陪你改到满意为止" in html and "上传" in html and "整改" in html
       and "法条与真实案例带来源" in html)
+check("Apple 精确参数（画布/正文/次级/唯一强调色/字距）",
+      all(x in html for x in ["#F5F5F7", "#1D1D1F", "#6E6E73", "#0071E3",
+                              "letter-spacing:-.035em", "line-height:1.08"]))
+check("同心圆角 R28=R20+padding8 + Bento 网格",
+      "--r-outer:28px" in html and "--r-inner:20px" in html
+      and "--pad:8px" in html and 'class="bento"' in html)
+check("液态玻璃 + 镜面内高光 + 光标追光",
+      "backdrop-filter:blur(24px) saturate(180%)" in html
+      and "inset 0 1px 0 rgba(255,255,255,.6)" in html
+      and "--mx" in html and "pointermove" in html)
+check("弹簧动效 + 胶囊滑动 + reduced-motion 降级",
+      "cubic-bezier(.34,1.56,.64,1)" in html and "step-pill" in html
+      and "prefers-reduced-motion" in html)
+check("禁用蓝紫渐变/大黑阴影",
+      "linear-gradient" not in html and "rgba(0,0,0,.3" not in html)
+check("口令页液态玻璃与同心圆角",
+      "backdrop-filter:blur(24px) saturate(180%)" in webapp.GATE_HTML
+      and "border-radius:28px" in webapp.GATE_HTML
+      and "border-radius:20px" in webapp.GATE_HTML
+      and "prefers-reduced-motion" in webapp.GATE_HTML)
 code, sess = jreq("/api/session", {})
 token = sess["token"]
 import readers as _readers
