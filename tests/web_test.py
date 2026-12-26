@@ -124,6 +124,23 @@ check("按钮 loading 态防重复点击（审查/迭代/咨询/下载）",
       "button.loading" in html and "setLoading($('reviewBtn'),true" in html
       and "iterate(this)" in html and ",this)" in html
       and "btn.disabled=on" in html)
+check("一键试用示例合同（虚构明示+直接审查）",
+      "一键试用示例合同" in html and "SAMPLE_TEXT" in html
+      and "虚构示例" in html and "trySample" in html)
+check("六类场景卡横滚 + 点击预选类型立场",
+      html.count('class="scene"') == 6 and "pickScene('劳动合同','乙方'" in html
+      and "pickScene('采购','甲方'" in html
+      and "scroll-snap-type:x mandatory" in html)
+check("成果预览左右分栏 + 静态示意明示不冒充真实结论",
+      'class="preview"' in html and "静态示意，非真实审查结论" in html
+      and "整改后" in html and "grid-template-columns:1fr 1.15fr" in html)
+check("FAQ 折叠四问（隐私/准确性/收费设想/不支持）",
+      all(x in html for x in ["我的合同会被存下来吗", "能替代律师吗",
+                              "收费设想（尚未上线）", "什么合同审不了"]))
+check("数据条如实口径 + 无虚假评价/logo",
+      "召回评估" in html and "数字偏乐观，盲测待做" in html
+      and "12 个" in html and "官方来源逐页核实" in html
+      and "用户评价" not in html and "客户案例" not in html)
 check("网页层无 emoji 图标（色点承担层级）",
       all(x not in html for x in ["🔴", "🟠", "🟡", "🟢"])
       and webapp.LEVEL_LABEL["高"] == "必须改")

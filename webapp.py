@@ -516,6 +516,56 @@ button.ghost.loading::after{border-color:var(--line);border-top-color:var(--acce
 #result .card:nth-child(2){animation-delay:.06s}
 #result .card:nth-child(3){animation-delay:.12s}
 #result .card:nth-child(n+4){animation-delay:.18s}
+
+/* 多元板块：示例带 / 数据条 / 场景横滚 / 成果预览 / FAQ */
+.sample-band{display:flex;align-items:center;justify-content:space-between;gap:18px;flex-wrap:wrap;
+  background:var(--card);border:1px solid var(--line);border-radius:var(--r-outer);
+  padding:22px 26px;margin:44px 0 0;box-shadow:var(--shadow);text-align:left}
+.sample-band h2{font-size:19px;font-weight:600;letter-spacing:-.025em;margin:0 0 4px}
+.sample-band p{font-size:13.5px;color:var(--sub);margin:0;line-height:1.6}
+.data-strip{display:flex;flex-wrap:wrap;gap:8px 28px;justify-content:center;
+  margin:26px 0 0;font-size:13px;color:var(--sub)}
+.data-strip b{color:var(--ink);font-weight:600}
+.sec-head{margin:72px 0 18px}
+.sec-head h2{font-size:clamp(26px,4.5vw,34px);font-weight:700;line-height:1.12;letter-spacing:-.03em;margin:0 0 8px}
+.sec-head p{font-size:15px;color:var(--sub);margin:0;max-width:560px;line-height:1.65}
+.scenes{display:flex;gap:12px;overflow-x:auto;padding:6px 2px 18px;
+  scroll-snap-type:x mandatory;-webkit-overflow-scrolling:touch;scrollbar-width:none}
+.scenes::-webkit-scrollbar{display:none}
+.scene{flex:0 0 248px;scroll-snap-align:start;text-align:left;cursor:pointer;
+  background:var(--card);color:var(--ink);border:1px solid var(--line);
+  border-radius:var(--r-outer);padding:24px;box-shadow:var(--shadow);font-family:inherit;
+  transition:transform .32s var(--spring),border-color .25s ease}
+.scene:hover{transform:translateY(-3px);background:var(--card)}
+.scene.sel{border-color:var(--accent);outline:2px solid var(--accent-soft)}
+.scene h3{font-size:19px;font-weight:600;letter-spacing:-.025em;margin:0 0 6px}
+.scene .who{font-size:13px;color:var(--accent-text);font-weight:600;margin:0 0 10px}
+.scene p{font-size:13.5px;color:var(--sub);line-height:1.65;margin:0}
+.preview{display:grid;grid-template-columns:1fr 1.15fr;gap:36px;align-items:center;
+  margin:72px 0 0}
+.preview h2{font-size:clamp(26px,4.5vw,34px);font-weight:700;line-height:1.12;letter-spacing:-.03em;margin:0 0 14px}
+.preview .lead{font-size:15.5px;color:var(--sub);line-height:1.7;margin:0 0 18px}
+.preview ul{margin:0;padding:0;list-style:none}
+.preview li{font-size:14.5px;line-height:1.6;padding:10px 0;border-top:1px solid var(--line)}
+.preview li b{font-weight:600}
+.mock-card{background:var(--card);border:1px solid var(--line);border-radius:var(--r-outer);
+  padding:26px;box-shadow:var(--shadow)}
+.mock-card .cap{font-size:12px;color:var(--sub);margin:0 0 14px}
+.diff{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:12px 0}
+.diff div{background:var(--surface-2);border-radius:14px;padding:14px;font-size:13px;line-height:1.65}
+.diff b{display:block;font-size:12px;color:var(--sub);margin-bottom:6px}
+.faq{margin:0 0 8px}
+.faq details{background:var(--card);border:1px solid var(--line);border-radius:var(--r-inner);
+  padding:18px 22px;margin:10px 0;box-shadow:var(--shadow)}
+.faq summary{font-size:16px;font-weight:600;color:var(--ink);letter-spacing:-.02em;cursor:pointer}
+.faq p{font-size:14px;color:var(--sub);line-height:1.75;margin:12px 0 2px}
+.sample-band,.data-strip,.scenes,.preview,.faq{animation:rise .4s var(--spring) both}
+@media(max-width:720px){
+  .preview{grid-template-columns:1fr;gap:22px}
+  .diff{grid-template-columns:1fr}
+  .sample-band{padding:20px}
+  .sec-head{margin-top:56px}
+}
 @media(max-width:720px){
   .bento{grid-template-columns:1fr}.bento .wide{grid-column:auto}
   .hero{padding-top:48px}.wrap{padding-bottom:64px}
@@ -535,6 +585,14 @@ button.ghost.loading::after{border-color:var(--line);border-top-color:var(--acce
 <div class="wrap">
 <div class="hero"><p class="eyebrow">咨询 + 整改闭环</p><h1>合同风险审查助手</h1>
 <p>把合同发过来，指出问题、给出改好的整份合同，陪你改到满意为止。</p></div>
+<div class="sample-band"><div><h2>没合同在手边？先看一份示例</h2>
+<p>内置虚构的应届生劳动合同（试用期、社保、培训违约金都埋了坑），点开直接跑一遍真实审查流程。</p></div>
+<button onclick="trySample(this)">一键试用示例合同</button></div>
+<div class="data-strip" aria-label="能力数据">
+<span><b>6 类</b> 合同专属风险库深耕</span>
+<span><b>12 个</b> 劳动合同真实案例 · 官方来源逐页核实</span>
+<span><b>法条</b> 逐条核对原文并附链接</span>
+<span><b>召回评估</b> 示例自埋坑口径，数字偏乐观，盲测待做</span></div>
 <section class="bento" aria-label="能力与信任">
 <article class="wide spot"><p class="num">6<small> 类深耕</small></p><h2>六类合同专属风险库</h2>
 <p>劳动、租赁、服务、劳务派遣、设备采购、普通采购，每类都有经条文核实的风险库逐项对照；其他合同走通用引擎并明示深度。</p></article>
@@ -545,6 +603,17 @@ button.ghost.loading::after{border-color:var(--line);border-top-color:var(--acce
 <article class="spot"><h2>文件直接发</h2><p>Word、PDF、合同照片、扫描件都能传，图片自动识别文字。</p></article>
 <article class="spot"><h2>一页纸先讲清</h2><p>先给结论与损失量化，再展开逐条对照，不用啃长报告。</p></article>
 </section>
+
+<div class="sec-head"><h2>你是哪种合同？</h2>
+<p>点一张场景卡，自动预选合同类型与审查立场；不在这六类里也能审，走通用引擎并明示深度。</p></div>
+<div class="scenes" aria-label="六类合同场景">
+<button class="scene" onclick="pickScene('劳动合同','乙方',this)"><h3>劳动合同</h3><p class="who">应届生 · 跳槽入职</p><p>典型坑：试用期超限、转正才缴社保、培训绑天价违约金。</p></button>
+<button class="scene" onclick="pickScene('租赁','乙方',this)"><h3>租赁合同</h3><p class="who">租房 · 商铺承租</p><p>典型坑：押金变相不退、转租一律违约、维修责任全甩承租人。</p></button>
+<button class="scene" onclick="pickScene('服务','甲方',this)"><h3>服务 / 外包</h3><p class="who">委托开发 · 运维外包</p><p>典型坑：验收口径模糊、付款节点前置、成果归属不清。</p></button>
+<button class="scene" onclick="pickScene('劳务派遣','乙方',this)"><h3>劳务派遣</h3><p class="who">被派遣劳动者 · 用工单位</p><p>典型坑：非三性岗位派遣、同工不同酬、退回当解除。</p></button>
+<button class="scene" onclick="pickScene('采购','甲方',this)"><h3>设备采购</h3><p class="who">买设备 · 上产线</p><p>典型坑：验收标准缺失、质保起算含糊、尾款被验收绑死。</p></button>
+<button class="scene" onclick="pickScene('普通采购','甲方',this)"><h3>普通采购 / 买卖</h3><p class="who">进货 · 办公采购</p><p>典型坑：定金超 20%、检验期过短、风险转移提前。</p></button>
+</div>
 <div class="steps" id="steps" style="--step:0"><span class="step-pill"></span><b class="on" id="st1"><i>1</i>上传</b><b id="st2"><i>2</i>审查</b><b id="st3"><i>3</i>整改</b><b id="st4"><i>4</i>下载</b></div>
 <div class="card upload-card">
 <div class="drop spot" id="drop"><div class="big">把合同文件拖到这里</div>
@@ -560,6 +629,35 @@ button.ghost.loading::after{border-color:var(--line);border-top-color:var(--acce
 <label class="small"><input type="checkbox" id="desen" checked> 脱敏后发送（公司名/金额/身份证/手机号替换为占位符，结果本地还原；金额被遮住后金额相关判断会变弱）</label>
 <div class="row"><button id="reviewBtn" onclick="doReview()">开始审查</button><span class="small" id="status"></span></div>
 </div>
+</div>
+
+<section class="preview" aria-label="审查成果预览">
+<div><h2>审完长这样</h2>
+<p class="lead">先一页纸讲清结论，再逐条对照整改。每条问题都带依据，不让你只听一句「有风险」。</p>
+<ul>
+<li><b>问题卡</b>　严重程度小圆点 + 大白话类别，一眼分清必须改和可优化</li>
+<li><b>法条与案例</b>　附条文要点与官方来源相似案例，查不到明示暂无</li>
+<li><b>整改对照</b>　原文与改后并排，逐条接受 / 保留 / 提意见迭代</li>
+<li><b>程序拦截</b>　占位符未填、关键数字被擅改，清洁版禁止导出</li>
+</ul></div>
+<div class="mock-card"><p class="cap">成果预览 · 静态示意，非真实审查结论</p>
+<b><span class="dot dot-高"></span>必须改 · 第一条 试用期</b> <span class="tag">期限的事</span>
+<p style="font-size:14px;line-height:1.7"><b>问题</b>　两年期合同约定六个月试用期，超过法定上限，超期部分可能被认定为正式用工并需补差额。</p>
+<div class="src"><b>法条依据</b>　《劳动合同法》第十九条：一年以上不满三年的合同，试用期不得超过二个月（真实结果附政府全文链接）。</div>
+<div class="src"><b>相似案例</b>　真实结果此处附官方典型案例与来源链接；查不到可靠案例时明示暂无，绝不编造。</div>
+<div class="diff"><div><b>原文</b>试用期为六个月，考核不合格可延长三个月。</div>
+<div><b>整改后</b>试用期为二个月，不得延长；试用期工资不低于转正工资的 80%。</div></div>
+</div></section>
+<div class="sec-head"><h2>常见问题</h2></div>
+<div class="faq">
+<details><summary>我的合同会被存下来吗？</summary>
+<p>服务器不落盘保存合同原文，会话只存内存、2 小时过期。审查时条款文本会发送至第三方大模型 API 处理；开启脱敏后，公司名、金额、身份证、手机号先替换为占位符再发送，结果本地还原。敏感合同请知悉后再决定是否使用。</p></details>
+<details><summary>审得准吗？能替代律师吗？</summary>
+<p>不能替代律师。定位是 AI 初筛 + 整改建议稿：六类合同有专属风险库逐项对照，法条与案例带官方来源，但模型个别表述仍可能出错，高风险条款签署前请人工复核。召回评估目前是示例合同自埋坑口径、数字偏乐观，盲测还在路上，我们如实标注不吹。</p></details>
+<details><summary>收费吗？</summary>
+<p>当前为试用阶段，凭访问口令免费使用。收费设想（尚未上线）：单份审查明显低于律师初审价、小微用户年费几百到一千出头，先免费试点验证价值再谈收费。</p></details>
+<details><summary>什么合同审不了？</summary>
+<p>六类深耕之外走通用引擎，深度有限会明示；扫描件与照片靠 OCR 识别，手写、歪斜、模糊照片识别率有限，页面会提示核对；超长合同与附件众多的复杂交易建议拆分或找律师。</p></details>
 </div>
 <div class="notice" id="privacy"></div>
 <div class="card skeleton" id="skeleton" hidden aria-live="polite"><p class="sk-status" id="skStatus">审查中…</p><div class="sk-line w40"></div><div class="sk-line w70"></div><div class="sk-block"></div><div class="sk-line w55"></div><div class="sk-block"></div></div>
@@ -598,6 +696,33 @@ function hideSkeleton(){clearTimeout(_skTimer);clearInterval(_skMsg);$('skeleton
 function setLoading(btn,on,text){if(!btn)return;btn.disabled=on;btn.classList.toggle('loading',on);
  if(on){btn.dataset.label=btn.textContent;if(text)btn.textContent=text}
  else if(btn.dataset.label)btn.textContent=btn.dataset.label}
+const SAMPLE_TEXT=`劳动合同（虚构示例，仅供演示）
+甲方（用人单位）：星野云科技有限公司
+乙方（劳动者）：王某（应届毕业生）
+第一条 合同期限与试用期
+本合同期限为两年。试用期为六个月，试用期满考核不合格的，甲方可延长试用期三个月。
+第二条 工作岗位
+甲方可根据业务需要将乙方调至其他城市或其他岗位，乙方不服从的视为自动离职，甲方不支付任何补偿。
+第三条 劳动报酬
+乙方转正后月工资 8000 元，基本工资 3000 元、绩效工资 5000 元，考核标准由甲方另行制定。试用期工资为转正工资的 70%。
+第四条 社会保险
+甲方自乙方转正之日起缴纳社会保险和住房公积金，试用期期间社会保险由乙方自行承担。
+第五条 工作时间与加班
+乙方应配合加班，加班工资已包含在绩效工资中，甲方不再另行支付。
+第六条 培训
+甲方为乙方提供入职培训，乙方应在甲方服务满三年，提前离职应支付违约金 5 万元。`;
+function trySample(btn){$('text').value=SAMPLE_TEXT;window._src='虚构示例_应届生劳动合同';
+ const d=document.querySelector('details.paste');if(d)d.open=true;
+ $('ctype').value='劳动合同';$('stance').value='乙方';
+ $('detectInfo').textContent='虚构示例合同，已预选劳动合同 / 乙方立场';
+ $('chip').classList.add('show');$('chipName').textContent='虚构示例_应届生劳动合同.txt';
+ $('chipMeta').textContent='内置示例 · 非真实合同';
+ $('steps').scrollIntoView({behavior:'smooth',block:'center'});doReview()}
+function pickScene(type,stance,el){$('ctype').value=type;$('stance').value=stance;
+ document.querySelectorAll('.scene').forEach(x=>x.classList.remove('sel'));
+ el.classList.add('sel');
+ $('detectInfo').textContent='已预选 '+type+' / '+stance+'立场，上传文件后也可再改';
+ $('steps').scrollIntoView({behavior:'smooth',block:'center'})}
 async function init(){const d=await api('/api/session',{method:'POST',body:'{}'});token=d.token;
  $('privacy').innerHTML='<b>隐私与数据流向</b>　'+esc(d.privacy)+(d.mock?'<br><b>当前为 mock 演示模式，不产生真实审查结论。</b>':'');
  $('ctype').innerHTML=d.types.map(t=>'<option>'+t+'</option>').join('')}
